@@ -84,6 +84,14 @@ scripts/        可重复打包与复核
 - [更新日志](CHANGELOG.md)
 - [第三方许可](THIRD-PARTY-NOTICES.md)
 
+## Contributors
+
+- **DarkBlue534** — 项目发起、需求与验收、发布与维护
+- **DeepSeek** — AI 助手，参与功能实现、测试、文档与发行准备
+- **ChatGPT** — AI 助手，参与功能实现、测试与文档
+
+名单详见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。
+
 ## 许可
 
 代码以 [MIT License](LICENSE) 发布。随包 Node.js 与数据文件的许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
