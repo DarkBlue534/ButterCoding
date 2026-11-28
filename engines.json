@@ -1,0 +1,479 @@
+{
+    "$schema":  "engine-rules/v1",
+    "说明":  "引擎指纹 → 启动方式 → 存档位置 → 翻译标记。扫描器只读这一份规则，新增引擎只加一条。路径里的 {game} 指游戏目录，{localLow}/{roaming}/{docs} 指系统目录。",
+    "rules":  [
+                  {
+                      "id":  "rpgmaker_mz",
+                      "label":  "RPG Maker MZ",
+                      "priority":  10,
+                      "strong":  [
+                                     "js/rmmz_core.js"
+                                 ],
+                      "weak":  [
+                                   "js/rmmz_managers.js",
+                                   "js/rmmz_windows.js",
+                                   "data/System.json",
+                                   "nw.dll",
+                                   "package.json"
+                               ],
+                      "exe":  [
+                                  "Game.exe",
+                                  "nw.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "save"
+                                   }
+                               ],
+                      "translation":  [
+                                          "translations.json",
+                                          "翻译文件.json",
+                                          "loaders",
+                                          "MTool翻译工具.txt",
+                                          "lastLoadedTrsFile"
+                                      ],
+                      "note":  "MTool 主要适配对象；带 translations.json 多半是 AI 汉化"
+                  },
+                  {
+                      "id":  "rpgmaker_mv",
+                      "label":  "RPG Maker MV",
+                      "priority":  11,
+                      "strong":  [
+                                     "www/js/rpg_core.js"
+                                 ],
+                      "weak":  [
+                                   "www/index.html",
+                                   "www/data/System.json",
+                                   "nw.dll",
+                                   "package.json"
+                               ],
+                      "exe":  [
+                                  "Game.exe",
+                                  "nw.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "www/save"
+                                   },
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "save"
+                                   }
+                               ],
+                      "translation":  [
+                                          "www/translations.json",
+                                          "translations.json",
+                                          "loaders"
+                                      ],
+                      "note":  "MV 的存档在 www/save"
+                  },
+                  {
+                      "id":  "nwjs",
+                      "label":  "NW.js",
+                      "priority":  20,
+                      "strong":  [
+                                     "nw.dll"
+                                 ],
+                      "weak":  [
+                                   "package.json",
+                                   "index.html",
+                                   "resources.pak",
+                                   "node.dll"
+                               ],
+                      "exe":  [
+                                  "Game.exe",
+                                  "nw.exe",
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "save"
+                                   },
+                                   {
+                                       "kind":  "roaming",
+                                       "path":  "{exeName}"
+                                   }
+                               ],
+                      "translation":  [
+                                          "translations.json",
+                                          "翻译文件.json"
+                                      ],
+                      "note":  "排除了 MZ/MV 之后剩下的 nw.dll 游戏（含自研引擎套壳）"
+                  },
+                  {
+                      "id":  "unity",
+                      "label":  "Unity",
+                      "priority":  15,
+                      "strong":  [
+                                     "UnityPlayer.dll",
+                                     "*_Data/app.info",
+                                     "*_Data/globalgamemanagers"
+                                 ],
+                      "weak":  [
+                                   "GameAssembly.dll",
+                                   "UnityCrashHandler64.exe",
+                                   "*_Data/globalgamemanagers",
+                                   "*_Data/app.info"
+                               ],
+                      "exe":  [
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "localLow",
+                                       "path":  "{company}/{product}",
+                                       "from":  "*_Data/app.info"
+                                   },
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "save"
+                                   }
+                               ],
+                      "translation":  [
+                                          "MTool翻译工具.txt",
+                                          "翻译文件.json",
+                                          "BepInEx",
+                                          "AutoTranslator"
+                                      ],
+                      "note":  "存档几乎都在 %USERPROFILE%\\AppData\\LocalLow\\\u003ccompany\u003e\\\u003cproduct\u003e；company/product 从 *_Data/app.info 读"
+                  },
+                  {
+                      "id":  "kirikiri",
+                      "label":  "Kirikiri / KAG",
+                      "priority":  30,
+                      "strong":  [
+                                     "*.xp3"
+                                 ],
+                      "weak":  [
+                                   "data.xp3",
+                                   "patch.xp3",
+                                   "*.tjs",
+                                   "krkrz.dll"
+                               ],
+                      "exe":  [
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  true
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "savedata"
+                                   },
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "save"
+                                   }
+                               ],
+                      "translation":  [
+                                          "翻译文件.json",
+                                          "MTool翻译工具.txt"
+                                      ],
+                      "note":  "老 galgame 常见；很多对中文路径敏感"
+                  },
+                  {
+                      "id":  "renpy",
+                      "label":  "Ren\u0027Py",
+                      "priority":  25,
+                      "strong":  [
+                                     "renpy/",
+                                     "*.rpy"
+                                 ],
+                      "weak":  [
+                                   "renpy.exe",
+                                   "game/script.rpyc",
+                                   "lib/py3-windows-x86_64"
+                               ],
+                      "exe":  [
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "game/saves"
+                                   },
+                                   {
+                                       "kind":  "roaming",
+                                       "path":  "RenPy/{gameDirName}"
+                                   }
+                               ],
+                      "translation":  [
+                                          "game/tl",
+                                          "translate/"
+                                      ],
+                      "note":  "有 game/tl 目录说明已挂翻译"
+                  },
+                  {
+                      "id":  "wolf",
+                      "label":  "WOLF RPG Editor",
+                      "priority":  26,
+                      "strong":  [
+                                     "Data/BasicData/*.dat",
+                                     "*.wolf"
+                                 ],
+                      "weak":  [
+                                   "Game.exe",
+                                   "Data/",
+                                   "BasicData"
+                               ],
+                      "exe":  [
+                                  "Game.exe",
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  true
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "SaveData"
+                                   },
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "Data/SaveData"
+                                   }
+                               ],
+                      "translation":  [
+                                          "翻译文件.json",
+                                          "MTool翻译工具.txt"
+                                      ],
+                      "note":  "常见于日式 RPG，路径敏感"
+                  },
+                  {
+                      "id":  "rpgmaker_old",
+                      "label":  "RPG Maker XP/VX/ACE",
+                      "priority":  27,
+                      "strong":  [
+                                     "*.rgssad",
+                                     "*.rgss2a",
+                                     "*.rgss3a"
+                                 ],
+                      "weak":  [
+                                   "Game.exe",
+                                   "RGSS100J.dll",
+                                   "RGSS200J.dll",
+                                   "RGSS300.dll"
+                               ],
+                      "exe":  [
+                                  "Game.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  true
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "Save"
+                                   },
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "SaveData"
+                                   }
+                               ],
+                      "translation":  [
+                                          "翻译文件.json"
+                                      ],
+                      "note":  "老 RPG Maker，中文路径 / 区域设置都敏感"
+                  },
+                  {
+                      "id":  "gamemaker",
+                      "label":  "GameMaker (YoYo)",
+                      "priority":  18,
+                      "strong":  [
+                                     "data.win"
+                                 ],
+                      "weak":  [
+                                   "*.exe",
+                                   "*.yydebug"
+                               ],
+                      "exe":  [
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "save"
+                                   },
+                                   {
+                                       "kind":  "roaming",
+                                       "path":  "{gameDirName}"
+                                   }
+                               ],
+                      "translation":  [
+                                          "翻译文件.json",
+                                          "MTool翻译工具.txt"
+                                      ],
+                      "note":  "data.win 是 GameMaker 的数据包"
+                  },
+                  {
+                      "id":  "flash",
+                      "label":  "Flash / SWF",
+                      "priority":  28,
+                      "strong":  [
+                                     "*.swf"
+                                 ],
+                      "weak":  [
+                                   "*.exe",
+                                   "*.html",
+                                   "AC_RunActiveContent.js"
+                               ],
+                      "exe":  [
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  true
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "roaming",
+                                       "path":  "{gameDirName}"
+                                   },
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "data"
+                                   }
+                               ],
+                      "translation":  [
+
+                                      ],
+                      "note":  "Flash 停止支持后多靠自带 projector 跑；存档常在 %APPDATA% 下的 flash 共享对象里"
+                  },
+                  {
+                      "id":  "cocos",
+                      "label":  "Cocos2d-x",
+                      "priority":  22,
+                      "strong":  [
+                                     "libcocos2d.dll"
+                                 ],
+                      "weak":  [
+                                   "Resources/",
+                                   "plugins/",
+                                   "glew32.dll",
+                                   "iconv.dll"
+                               ],
+                      "exe":  [
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "Resources"
+                                   },
+                                   {
+                                       "kind":  "roaming",
+                                       "path":  "{gameDirName}"
+                                   }
+                               ],
+                      "translation":  [
+                                          "翻译文件.json"
+                                      ],
+                      "note":  "Cocos 引擎"
+                  },
+                  {
+                      "id":  "unreal",
+                      "label":  "Unreal Engine",
+                      "priority":  16,
+                      "strong":  [
+                                     "*.pak"
+                                 ],
+                      "weak":  [
+                                   "Engine/",
+                                   "*/Binaries/Win64",
+                                   "*.exe"
+                               ],
+                      "exe":  [
+                                  "*.exe"
+                              ],
+                      "launch":  {
+                                     "kind":  "direct",
+                                     "args":  [
+
+                                              ],
+                                     "needsAsciiPath":  false
+                                 },
+                      "save":  [
+                                   {
+                                       "kind":  "localLow",
+                                       "path":  "{company}/{product}"
+                                   },
+                                   {
+                                       "kind":  "in_game",
+                                       "path":  "Saved"
+                                   }
+                               ],
+                      "translation":  [
+
+                                      ],
+                      "note":  "Unreal 包；存档在 Saved/ 或 LocalLow"
+                  }
+              ]
+}

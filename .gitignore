@@ -1,0 +1,16 @@
+# 忽略本机数据、构建产物和临时文件
+dist/
+pack/
+.cache/
+out/
+data-local/
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+*.log
+*.tap
+node_modules/
+.DS_Store
+Thumbs.db
+desktop.ini

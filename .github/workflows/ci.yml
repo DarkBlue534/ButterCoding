@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Syntax check
+        shell: pwsh
+        run: |
+          Get-ChildItem src -Filter *.mjs -Recurse | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit 1 } }
+          node --check ui/app.js
+          node --check ui/metadata-batch.js
+          node --check examples/archive-client.mjs
+          node --check scripts/build-portable.mjs
+          node --check scripts/verify-package.mjs
+      - name: Build portable zip
+        run: npm run build
+      - name: Verify package
+        run: npm run verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buttercoding-portable
+          path: dist/*
+          if-no-files-found: error

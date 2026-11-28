@@ -1,0 +1,53 @@
+name: portable-package
+
+# 手动触发：构建免安装 ZIP、校验，并可选创建/更新一个“草稿”Release。
+# 默认不会公开任何内容；草稿需要在 GitHub 页面由人点击 Publish release。
+on:
+  workflow_dispatch:
+    inputs:
+      create_draft_release:
+        description: '创建或更新草稿 Release，并上传 zip 与 .sha256'
+        type: boolean
+        default: false
+      tag:
+        description: 'Release 标签（留空用 v<package.json version>）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build
+        run: npm run build
+      - name: Verify
+        run: npm run verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buttercoding-portable
+          path: dist/*
+          if-no-files-found: error
+      - name: Create or update draft release
+        if: ${{ inputs.create_draft_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = if ("${{ inputs.tag }}".Trim()) { "${{ inputs.tag }}".Trim() } else { "v$version" }
+          $zip = Get-ChildItem dist -Filter *.zip | Select-Object -First 1
+          $sha = Get-ChildItem dist -Filter *.sha256 | Select-Object -First 1
+          if (-not $zip -or -not $sha) { throw '构建产物缺失' }
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip.FullName $sha.FullName --clobber
+          } else {
+            gh release create $tag $zip.FullName $sha.FullName --title "ButterCoding $tag" --notes-file CHANGELOG.md --draft
+          }
