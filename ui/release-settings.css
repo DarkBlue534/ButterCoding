@@ -1,0 +1,24 @@
+/* Release shell: local settings dialog and network notice. */
+.release-settings-nav {
+  display: flex; align-items: center; gap: 10px; width: 100%; margin: 8px 0 0;
+  padding: 10px 12px; border: 1px solid #35313e; border-radius: 10px; background: #1e1d26;
+  color: #f5f0f4; font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.release-settings-nav:hover { border-color: #ffd37c; }
+.release-settings-dialog { width: min(520px, calc(100vw - 32px)); border: 1px solid #3a3543; border-radius: 16px; background: #17161e; color: #f5f0f4; padding: 0; }
+.release-settings-dialog::backdrop { background: rgba(8, 7, 12, .72); }
+.release-settings-dialog .inner { padding: 24px 26px 22px; }
+.release-settings-dialog h2 { margin: 0 0 8px; font-size: 21px; }
+.release-settings-dialog p { margin: 0 0 14px; color: #aca5b3; font-size: 13px; line-height: 1.6; }
+.release-settings-row { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border: 1px solid #302c38; border-radius: 10px; background: #1e1d26; }
+.release-settings-row label { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.55; }
+.release-settings-row input { margin-top: 3px; }
+.release-settings-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.release-network-banner {
+  display: flex; gap: 14px; align-items: center; justify-content: space-between;
+  margin: 0 0 16px; padding: 14px 16px; border: 1px solid #6b5830; border-radius: 12px;
+  background: linear-gradient(135deg, rgba(255, 211, 124, .10), rgba(255, 211, 124, .03));
+}
+.release-network-banner strong { display: block; color: #ffd37c; font-size: 14px; margin-bottom: 3px; }
+.release-network-banner p { margin: 0; color: #b9b2bf; font-size: 12.5px; line-height: 1.5; }
+.release-network-banner .actions { display: flex; gap: 8px; flex: none; }

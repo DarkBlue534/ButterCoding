@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+﻿import { createHash } from 'node:crypto';
 import { automaticSearchTitle } from './program-title-search-terms.mjs';
 
 export function validateSourcePostTitle(rawTitle) {
@@ -121,7 +121,7 @@ export function createImportMetadataQueue(db, { search, pollMs = 2000, leaseMs =
         .update(JSON.stringify([row.admissionKey,row.attempt,searchKey(row)])).digest('hex') }) };
   };
   function kick(delay = 0) {
-    if (!started || running || manualCount) return;
+    if (!started || running || manualCount || !enabled()) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
@@ -130,11 +130,7 @@ export function createImportMetadataQueue(db, { search, pollMs = 2000, leaseMs =
     timer.unref();
   }
   async function run() {
-    if (!started || running || manualCount) return;
-    let allowed = true;
-    try { allowed = enabled() !== false; } catch { allowed = false; }
-    // 关闭联网资料查询时保持队列不动：不发请求、不标记失败，重新开启后继续。
-    if (!allowed) return;
+    if (!started || running || manualCount || !enabled()) return;
     running = true;
     try {
       const now = Date.now();
@@ -162,7 +158,6 @@ export function createImportMetadataQueue(db, { search, pollMs = 2000, leaseMs =
       } catch (error) {
         if (workerGeneration !== generation) return;
         if (error?.code === 'SEARCH_BUSY') { save('queued'); return; }
-        if (error?.code === 'NETWORK_DISABLED') { save('error', null, 'IMPORT_METADATA_NETWORK_DISABLED'); return; }
         if (error?.code === 'NO_PUBLIC_TITLE') save('no-title');
         else save('error', null, error?.code === 'RELEASE_NOT_FOUND' ? staleCode : 'IMPORT_METADATA_SEARCH_FAILED');
       }
@@ -199,7 +194,7 @@ export function createImportMetadataQueue(db, { search, pollMs = 2000, leaseMs =
       return { items, nextBefore: rows.length > pageSize ? items.at(-1).releaseId : null, maxSelection: maxBatchSize };
     },
     batchAction({ releaseIds, action, confirm, retryTokens } = {}) {
-      if (confirm !== true || !['queue','retry'].includes(action) || (action === 'queue' && retryTokens !== undefined)) {
+      if (confirm !== true || !['queue','retry','refresh'].includes(action) || (action === 'queue' && retryTokens !== undefined)) {
         throw queueError(batchError, 400);
       }
       const ids = checkedBatchIds(releaseIds);
@@ -217,6 +212,9 @@ export function createImportMetadataQueue(db, { search, pollMs = 2000, leaseMs =
           if (action === 'queue' && status === 'unqueued') changed = insertExplicit.run(id,row.workId).changes > 0;
           else if ((action === 'queue' && status === 'deferred') || (action === 'retry' && retryable.has(status)
             && retryTokens[id] === item.retryToken)) {
+            changed = change.run('queued', id, row.admissionKey, row.attempt, row.status).changes > 0;
+          } else if (action === 'refresh' && !inFlight.has(status)
+            && !['applied', 'dismissed'].includes(status)) {
             changed = change.run('queued', id, row.admissionKey, row.attempt, row.status).changes > 0;
           }
           if (changed) {

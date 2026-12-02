@@ -1,4 +1,4 @@
-import { highlightParts, indexRelease, matchRelease, pinyinInitials, searchWords } from './library-search.js';
+import { highlightParts, indexRelease, matchRelease, pinyinInitials, searchWords, workDisplayName } from './library-search.js';
 
 const byId = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat('zh-CN');
@@ -86,13 +86,13 @@ const ARCHIVE_ROW_LIMIT = 200;
 const RECONCILE_ROW_LIMIT = 50;
 const VIEW_TEXT = {
   home: ['我的游戏库', '首页', '浏览完整游戏封面，选中作品查看版本或启动游戏。'],
-  metadata: ['我的游戏库', '新游戏资料审核', '新版本入库后自动查找资料。在这里核对来源、候选及要应用的字段。'],
+  random: ['我的游戏库', '随机游戏', '从已入库作品里随机抽选一批封面，点到喜欢的就打开详情并启动。'],
   review: ['更多工具', '候选复核', '核对本地扫描结果，仅将确认的版本加入独立复核库。'],
   mtool: ['更多工具', 'MTool 对账', '仅查看对账证据，不启动游戏、不写入记录，也不自动合并。'],
-  match: ['更多工具', 'DLsite 匹配', '处理批量自动匹配候选：应用前核对本地与 DLsite，应用/跳过均会留下记录。'],
   groups: ['我的游戏库', '系列 / 合集', '系列用于章节拆分作品，合集用于任意书架；两者不移动文件、不改变启动与存档。'],
   intake: ['更多工具', '归档预处理', '下载前先选类型和信息源；保存你确认的元数据，归档后再导入候选库。'],
   duplicates: ['入库与整理', '重复检测', '检测同名、相近标题和同一登记路径。查看结果不会更改任何版本。'],
+  center: ['入库与整理', '游戏资料', '按“标题 + 封面”判断完成度；批量查找、核对候选，并把无候选/低置信条目集中到人工处理区。'],
   import: ['入库与整理', '导入 / 导出游戏', '导入已准备好的游戏目录；或把已入库游戏复制到目标文件夹，便于换机迁移。'],
   library: ['我的游戏库', '已入库', '按作品浏览封面和详情，也可切到列表查看与管理本地版本。'],
   stats: ['我的游戏库', '统计', '汇总已记录的启动会话，按作品、社团、年份与标签查看游玩时长。'],
@@ -106,6 +106,9 @@ const VIEW_TEXT = {
 
 const model = {
   state: null, view: 'home', busy: false, stale: false,
+  centerScope: 'inbox', centerBucket: '', centerOffset: 0, centerPage: 0, centerPageSize: 25, centerData: null, centerLoading: false,
+  centerRecentFilter: 'batch',
+  centerSelected: new Map(),
   reviewPage: 0, reviewId: null, reviewDrafts: new Map(), reviewOnPage: [],
   reviewSelection: new Set(), reviewPreview: null,
   mtoolPage: 0,
@@ -113,9 +116,7 @@ const model = {
   libraryIndex: new Map(), libraryHits: new Map(), dictionary: null, keyboardResult: -1, releaseDetailItems: [],
   optionId: null, decision: null,
   importPreview: null, candidateDuplicateReview: null,
-  importReviewId: null, importQueueBefore: null, importQueueRequest: 0,
-  importQueueTimer: 0, importQueueSignature: null,
-  matchPage: 0, matchLoaded: false, matchLoading: false, matchWorkbench: null,
+  importReviewId: null,
   series: [], collections: [], releasesByWork: new Map(),
   groupEditor: null, groupMember: null, chapterSeriesId: null,
   homeScope: 'all', homePage: 0, homeSelectedKey: null, homeSelectedReleaseId: null,
@@ -219,6 +220,233 @@ function tagKindName(kind) {
   return mapped(TAG_KIND_LABEL, kind, '自定义');
 }
 
+// ---------- 标签选择器（chips + 可搜索组合框；数据来自 model.state.tags） ----------
+const TAG_PICKER_RECENT_KEY = 'buttercoding.tag-picker.recent';
+function readTagPickerRecent() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(TAG_PICKER_RECENT_KEY) ?? '[]');
+    return Array.isArray(parsed) ? parsed.filter((label) => typeof label === 'string' && label.trim()).slice(0, 12) : [];
+  } catch { return []; }
+}
+function rememberTagPickerRecent(label) {
+  const current = readTagPickerRecent().filter((item) => item.toLowerCase() !== label.toLowerCase());
+  current.unshift(label);
+  try { localStorage.setItem(TAG_PICKER_RECENT_KEY, JSON.stringify(current.slice(0, 12))); } catch { /* session only */ }
+  return current.slice(0, 12);
+}
+let tagPickerSeq = 0;
+function createTagPicker({ selected = [], placeholder = '添加标签…', getTags = () => model.state?.tags ?? [], onChange = () => {} } = {}) {
+  const root = el('div', 'tag-picker');
+  const chips = el('div', 'tag-picker-chips');
+  const input = el('input', 'tag-picker-input');
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.maxLength = 40;
+  input.placeholder = placeholder;
+  const menuId = `tag-picker-menu-${++tagPickerSeq}`;
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-controls', menuId);
+  const menu = el('div', 'tag-picker-menu');
+  menu.id = menuId;
+  menu.hidden = true;
+  menu.setAttribute('role', 'listbox');
+  root.append(chips, input, menu);
+  let labels = [];
+  let options = [];
+  let active = -1;
+  let recent = readTagPickerRecent();
+
+  const normalize = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, 40);
+  const allTags = () => asList(getTags()).filter((tag) => tag && typeof tag.label === 'string');
+  const canonical = (label) => allTags().find((tag) => tag.label.toLowerCase() === label.toLowerCase())?.label ?? label;
+  const has = (label) => labels.some((item) => item.toLowerCase() === label.toLowerCase());
+
+  function add(raw) {
+    const label = normalize(raw);
+    if (!label || has(label)) return false;
+    labels.push(canonical(label));
+    recent = rememberTagPickerRecent(labels.at(-1));
+    renderChips();
+    onChange([...labels]);
+    return true;
+  }
+
+  function removeAt(index) {
+    labels.splice(index, 1);
+    renderChips();
+    onChange([...labels]);
+  }
+
+  function renderChips() {
+    chips.replaceChildren(...labels.map((label, index) => {
+      const chip = el('span', 'tag-picker-chip');
+      chip.append(el('span', '', label));
+      const button = el('button', 'tag-picker-chip-remove', '×');
+      button.type = 'button';
+      button.setAttribute('aria-label', `移除标签 ${label}`);
+      button.addEventListener('click', () => removeAt(index));
+      chip.append(button);
+      return chip;
+    }));
+  }
+
+  function suggestions() {
+    const query = input.value.trim();
+    const lower = query.toLowerCase();
+    const pinyinMode = lower.length > 0 && /^[a-z]+$/u.test(lower);
+    const recentIndex = (label) => recent.findIndex((item) => item.toLowerCase() === label.toLowerCase());
+    const tags = allTags();
+    const known = new Set(tags.map((tag) => tag.label.toLowerCase()));
+    const entries = [...tags];
+    // 最近使用但已从标签表删除的标签也允许重新加回（保存时会重建）。
+    for (const label of recent) {
+      if (!known.has(label.toLowerCase()) && !has(label)) entries.push({ label, kind: 'custom', count: 0, isRecentOnly: true });
+    }
+    const matches = entries
+      .filter((tag) => !has(tag.label))
+      .map((tag) => {
+        const labelLower = tag.label.toLowerCase();
+        let initials = '';
+        if (pinyinMode && model.dictionary) {
+          try { initials = pinyinInitials(tag.label, model.dictionary).toLowerCase(); } catch { initials = ''; }
+        }
+        const rank = recentIndex(tag.label);
+        const matched = !lower || labelLower.includes(lower) || (initials && initials.includes(lower));
+        let group;
+        if (!lower) group = rank >= 0 ? 0 : 1;
+        else if (labelLower === lower) group = 0;
+        else if (labelLower.startsWith(lower) || (initials && initials.startsWith(lower))) group = 1;
+        else if (rank >= 0) group = 2;
+        else group = 3;
+        return { tag, matched, group, rank };
+      })
+      .filter((entry) => entry.matched)
+      .sort((a, b) => a.group - b.group
+        || (a.rank >= 0 ? a.rank : 99) - (b.rank >= 0 ? b.rank : 99)
+        || (Number(b.tag.count) || 0) - (Number(a.tag.count) || 0)
+        || a.tag.label.localeCompare(b.tag.label, 'ja'))
+      .slice(0, 20)
+      .map(({ tag, rank }) => ({ kind: 'tag', label: tag.label, tag, recent: rank >= 0 }));
+    const value = normalize(query);
+    if (value && !has(value) && !entries.some((tag) => tag.label.toLowerCase() === value.toLowerCase())) {
+      matches.push({ kind: 'new', label: value });
+    }
+    return matches;
+  }
+
+  function renderMenu() {
+    options = suggestions();
+    if (active >= options.length) active = options.length - 1;
+    if (active < 0 && options.length) {
+      const createIndex = options.findIndex((option) => option.kind === 'new');
+      active = createIndex >= 0 ? createIndex : 0;
+    }
+    if (!options.length) {
+      menu.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    menu.replaceChildren(...options.map((option, index) => {
+      const button = el('button', 'tag-picker-option');
+      button.type = 'button';
+      button.id = `${menuId}-${index}`;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(index === active));
+      if (option.kind === 'new') {
+        button.append(el('span', 'tag-picker-option-label', `新建「${option.label}」`));
+      } else {
+        button.append(el('span', 'tag-picker-option-label', option.tag.label),
+          el('small', 'tag-picker-option-meta',
+            `${tagKindName(option.tag.kind)} · ${count(Number(option.tag.count) || 0)} 部${option.recent ? ' · 最近使用' : ''}`));
+      }
+      button.addEventListener('mousedown', (event) => event.preventDefault());
+      button.addEventListener('click', () => {
+        add(option.label);
+        input.value = '';
+        active = -1;
+        renderMenu();
+        input.focus();
+      });
+      return button;
+    }));
+    menu.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-activedescendant', `${menuId}-${active}`);
+  }
+
+  function closeMenu() {
+    menu.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    active = -1;
+  }
+
+  function commitInput() {
+    if (!input.value.trim()) return;
+    const option = options[active];
+    add(option ? option.label : input.value);
+    input.value = '';
+    active = -1;
+    renderMenu();
+  }
+
+  input.addEventListener('focus', () => renderMenu());
+  input.addEventListener('click', () => renderMenu());
+  input.addEventListener('input', () => { active = -1; renderMenu(); });
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (menu.hidden) renderMenu();
+      if (!options.length) return;
+      active = event.key === 'ArrowDown' ? (active + 1) % options.length : (active - 1 + options.length) % options.length;
+      renderMenu();
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitInput();
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (!menu.hidden) { event.preventDefault(); closeMenu(); return; }
+      input.value = '';
+      return;
+    }
+    if (event.key === 'Backspace' && !input.value && labels.length) {
+      event.preventDefault();
+      removeAt(labels.length - 1);
+      return;
+    }
+    if (event.key === 'Tab') closeMenu();
+  });
+
+  const onDocumentPointerDown = (event) => {
+    if (!root.contains(event.target)) closeMenu();
+  };
+  document.addEventListener('pointerdown', onDocumentPointerDown);
+  root.addEventListener('click', (event) => {
+    if (event.target === root || event.target === chips) input.focus();
+  });
+
+  function setLabels(values) {
+    labels = [...new Set(asList(values).map(normalize).filter(Boolean).map(canonical))];
+    renderChips();
+    closeMenu();
+  }
+
+  setLabels(selected);
+  return {
+    node: root,
+    getLabels: () => [...labels],
+    setLabels,
+    focus: () => input.focus(),
+  };
+}
+
 function playCountText(item) {
   return `${count(Number(item?.playCount) || 0)} 次`;
 }
@@ -266,7 +494,307 @@ function releaseName(item) {
 }
 
 function coverName(item) {
-  return display(item.titleCn, display(item.titleCnRaw, releaseName(item)));
+  return workDisplayName(item, 'cover');
+}
+
+const workNameBindings = new WeakMap();
+const browseHitBindings = new WeakMap();
+const WORK_NAME_SCOPE = {
+  cover: { key: 'manualCoverName', lock: 'coverNameLocked', label: '封面／列表名', where: '封面墙、首页卡片和作品列表' },
+  detail: { key: 'manualDetailName', lock: 'detailNameLocked', label: '详情标题', where: '版本详情标题和作品库详情页' },
+};
+const WORK_NAME_SCOPES = ['cover', 'detail'];
+let workNameEdit = null;
+
+function supportsWorkDisplayNames() {
+  return model.state?.capabilities?.workDisplayNames === true;
+}
+
+function makeEditIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M11.1 1.9 14 4.8 5.9 12.9 2 13.9l1-3.9 8.1-8.1Z');
+  path.setAttribute('fill', 'currentColor');
+  svg.append(path);
+  return svg;
+}
+
+function bindWorkName(node, item, scope, words = [], render) {
+  const update = () => {
+    const name = workDisplayName(item, scope);
+    if (render) render(name);
+    else {
+      node.replaceChildren();
+      appendHighlight(node, name, words);
+    }
+  };
+  node.dataset.workNameCoverId = scope === 'cover' ? String(item.workId) : '';
+  node.dataset.workNameDetailId = scope === 'detail' ? String(item.workId) : '';
+  workNameBindings.set(node, update);
+  update();
+  return node;
+}
+
+function workNameButton(item, scope, className) {
+  if (!supportsWorkDisplayNames()) return null;
+  const { label } = WORK_NAME_SCOPE[scope];
+  const button = makeButton('', `${className} work-display-name-edit`, (event) => {
+    // Cards and tiles are clickable themselves; renaming must not also open the work.
+    event.stopPropagation();
+    openWorkNameEditor(item, scope);
+  });
+  button.disabled = !canWrite();
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.setAttribute('aria-label', `重命名${label}`);
+  button.title = `重命名${label}`;
+  button.append(makeEditIcon());
+  return button;
+}
+
+// Compact icon control that sits on the meta line and opens the shared editor.
+function appendWorkNameButton(holder, item, scope) {
+  const button = workNameButton(item, scope, 'work-name-icon');
+  if (!button) return null;
+  holder.append(button);
+  return button;
+}
+
+// Row/table variant: a labelled button placed between existing actions.
+function appendWorkNameTextButtonAt(row, item, index, scope = 'cover') {
+  const button = workNameButton(item, scope, 'button secondary compact work-name-text');
+  if (!button) return null;
+  button.append(el('span', '', '重命名'));
+  row.insertBefore(button, row.children[index] ?? null);
+  return button;
+}
+
+function workNameInput(scope) {
+  return byId(`work-display-name-${scope}-input`);
+}
+
+function workNameAuto(scope) {
+  return String(workNameEdit?.auto[scope] ?? '').slice(0, 200);
+}
+
+function workNameDirty(scope) {
+  const saved = workNameEdit?.saved[scope] ?? null;
+  return workNameInput(scope).value.trim() !== (saved ?? workNameAuto(scope));
+}
+
+function syncWorkNameControls() {
+  if (!workNameEdit) return;
+  const busy = WORK_NAME_SCOPES.some((scope) => workNameEdit.pending[scope]);
+  byId('work-display-name-form').setAttribute('aria-busy', String(busy));
+  for (const scope of WORK_NAME_SCOPES) {
+    const pending = workNameEdit.pending[scope];
+    workNameInput(scope).disabled = pending;
+    byId(`work-display-name-${scope}-save`).disabled = pending || !workNameDirty(scope);
+    // Reset is usable to discard an unsaved edit even when no override is stored yet.
+    byId(`work-display-name-${scope}-clear`).disabled = pending
+      || (workNameEdit.saved[scope] === null && !workNameDirty(scope));
+  }
+}
+
+function openWorkNameEditor(item, scope = 'cover') {
+  if (!canWrite() || !supportsWorkDisplayNames() || !item) return;
+  const dialog = byId('work-display-name-dialog');
+  if (dialog.open) return;
+  workNameEdit = { workId: item.workId, releaseId: item.id, item, saved: {}, auto: {}, pending: {} };
+  for (const key of WORK_NAME_SCOPES) {
+    workNameEdit.saved[key] = item[WORK_NAME_SCOPE[key].key] ?? null;
+    workNameEdit.auto[key] = workDisplayName(item, key, { automatic: true });
+    workNameEdit.pending[key] = false;
+    // Start from the current automatic name so small edits don't need retyping.
+    workNameInput(key).value = workNameEdit.saved[key] ?? workNameAuto(key);
+    byId(`work-display-name-${key}-preview`).textContent = `自动名称：${workNameEdit.auto[key]}`;
+    byId(`work-display-name-${key}-error`).hidden = true;
+  }
+  byId('work-display-name-title').textContent = `重命名：${coverName(item)}`;
+  byId('work-display-name-help').textContent = '封面图片、封面／列表名和详情标题都在这里改；两个名称各自保存，互不影响，不动原始作品资料。';
+  byId('work-display-name-status').hidden = true;
+  renderWorkNameCover();
+  renderMetadataSearchPanel(byId('work-display-name-metadata'), workNameCoverItem() ?? item, { standalone: true });
+  renderSavedataPanel(byId('work-display-name-savedata'), workNameCoverItem() ?? item, { standalone: true });
+  syncWorkNameControls();
+  dialog.showModal();
+  const input = workNameInput(scope);
+  input.focus();
+  input.select();
+}
+
+function workNameCoverItem() {
+  const edit = workNameEdit;
+  if (!edit) return null;
+  const releases = model.state?.releases ?? [];
+  return releases.find((release) => release.id === edit.releaseId)
+    ?? releases.find((release) => release.workId === edit.workId)
+    ?? edit.item;
+}
+
+function setWorkNameCoverFeedback(kind, message) {
+  diskFeedback(byId('work-name-cover-feedback'), kind, message);
+}
+
+function renderWorkNameCover() {
+  const holder = byId('work-display-name-cover-body');
+  if (!holder) return;
+  const edit = workNameEdit;
+  if (!edit) { holder.replaceChildren(); return; }
+  const workId = edit.workId;
+  const coverItem = workNameCoverItem();
+  const row = el('div', 'cover-manage');
+  row.append(coverPreviewNode(workId));
+  const controls = el('div', 'cover-preview-controls');
+  const input = el('input');
+  input.type = 'file';
+  input.id = 'work-name-cover-file';
+  input.accept = COVER_TYPES.join(',');
+  const upload = makeButton('上传 / 替换封面', 'button primary compact disk-action', () => {
+    const file = input.files?.[0] ?? null;
+    if (!file) {
+      setWorkNameCoverFeedback('error', '请先选择一张封面图片。');
+      return;
+    }
+    void uploadWorkNameCover(file);
+  });
+  upload.id = 'work-name-cover-upload';
+  upload.dataset.blocked = 'true';
+  input.addEventListener('change', () => {
+    upload.dataset.blocked = String(!input.files?.length);
+    setWorkNameCoverFeedback('', '');
+    updateControls();
+  });
+  const remove = makeButton('移除封面', 'button danger quiet compact disk-action', () => removeWorkNameCover());
+  remove.id = 'work-name-cover-remove';
+  remove.dataset.blocked = String(!coverItem?.coverPath);
+  const actions = el('div', 'form-actions');
+  actions.append(upload, remove);
+  const feedback = el('p', 'form-feedback');
+  feedback.id = 'work-name-cover-feedback';
+  feedback.hidden = true;
+  controls.append(field('选择图片（JPEG / PNG / WebP，单个不超过 5MB）', input), actions, feedback);
+  row.append(controls);
+  holder.replaceChildren(row, el('p', 'help', coverItem?.coverPath
+    ? `当前封面：${coverItem.coverPath}（来源 ${display(coverItem.coverSource, '未知')}）；只写入库根 _封面 目录，不修改游戏目录。`
+    : '还没有封面。上传后首页卡片、作品库列表和详情都会显示缩略图。'));
+  updateControls();
+}
+
+async function uploadWorkNameCover(file) {
+  const edit = workNameEdit;
+  if (!canWrite() || !file || !edit) return;
+  if (!COVER_TYPES.includes(file.type)) {
+    setWorkNameCoverFeedback('error', '封面只支持 JPEG / PNG / WebP 图片。');
+    return;
+  }
+  if (file.size > COVER_MAX_BYTES) {
+    setWorkNameCoverFeedback('error', `封面图片过大（${formatBytes(file.size)}，上限 5MB）。`);
+    return;
+  }
+  const workId = edit.workId;
+  setWorkNameCoverFeedback('working', '正在上传封面…');
+  setBusy(true);
+  try {
+    const data = await file.arrayBuffer();
+    const response = await fetch(`/api/work-cover?workId=${encodeURIComponent(workId)}`, {
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+      headers: { Accept: 'application/json', 'Content-Type': file.type, 'X-CSRF-Token': model.state.csrf },
+      body: data
+    });
+    let body = null;
+    try { body = await response.json(); } catch { body = null; }
+    if (!response.ok || body?.ok !== true) {
+      throw new RequestError(display(body?.error, `封面上传失败（HTTP ${response.status}）。`), response.ok ? 0 : response.status, body);
+    }
+    model.coverStamps.set(workId, Date.now());
+    model.coverState.delete(workId);
+    homeCoverRanks.delete(workId);
+    await loadState();
+    refreshReleaseDetailItems();
+    renderAll();
+    if (byId('release-dialog').open) renderReleaseDetails();
+    renderWorkNameCover();
+    setWorkNameCoverFeedback('success', '封面已更新。');
+  } catch (error) {
+    if (!error.status || error.status === 403 || error.status >= 500) model.stale = true;
+    setWorkNameCoverFeedback('error', error.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function removeWorkNameCover() {
+  const edit = workNameEdit;
+  const coverItem = workNameCoverItem();
+  if (!canWrite() || !edit || !coverItem?.coverPath) return;
+  const workId = edit.workId;
+  const coverPath = coverItem.coverPath;
+  openDecision({
+    title: '移除封面？',
+    text: `将删除作品 #${workId} 的封面文件（${coverPath}）。\n只删除库根 _封面 目录里的封面图片，不移动或删除游戏目录。`,
+    label: '确认移除封面', danger: true,
+    onConfirm: async () => {
+      setBusy(true);
+      try {
+        await request('/api/work-cover/remove', { workId });
+        model.coverStamps.delete(workId);
+        model.coverState.set(workId, 'missing');
+        await loadState();
+        refreshReleaseDetailItems();
+        renderAll();
+        if (byId('release-dialog').open) renderReleaseDetails();
+        renderWorkNameCover();
+        setWorkNameCoverFeedback('success', '封面已移除。');
+      } catch (error) {
+        if (!error.status || error.status === 403 || error.status >= 500) model.stale = true;
+        setWorkNameCoverFeedback('error', error.message);
+      } finally {
+        setBusy(false);
+      }
+    }
+  });
+}
+
+function closeWorkNameDialog() {
+  if (WORK_NAME_SCOPES.some((scope) => workNameEdit?.pending[scope])) return;
+  byId('work-display-name-dialog').close();
+}
+
+async function saveWorkDisplayName(scope, name) {
+  const edit = workNameEdit;
+  if (!edit || edit.pending[scope] || !canWrite()) return;
+  const errorNode = byId(`work-display-name-${scope}-error`);
+  const status = byId('work-display-name-status');
+  errorNode.hidden = true;
+  if (name === '') {
+    errorNode.textContent = '请输入名称；要恢复自动名称，请点「恢复自动名称」。';
+    errorNode.hidden = false;
+    workNameInput(scope).focus();
+    return;
+  }
+  edit.pending[scope] = true;
+  syncWorkNameControls();
+  try {
+    const result = await request('/api/work-display-name', { workId: edit.workId, scope, name });
+    edit.saved[scope] = result.name;
+    // Restore the automatic name into the field (not an empty box) after a reset.
+    workNameInput(scope).value = result.name ?? workNameAuto(scope);
+    applyWorkDisplayName(edit.workId, scope, result.name);
+    status.textContent = result.name === null
+      ? `${WORK_NAME_SCOPE[scope].label}已恢复自动名称。`
+      : `${WORK_NAME_SCOPE[scope].label}已保存：${result.name}`;
+    status.hidden = false;
+  } catch (error) {
+    errorNode.textContent = error.message;
+    errorNode.hidden = false;
+    workNameInput(scope).focus();
+  } finally {
+    edit.pending[scope] = false;
+    syncWorkNameControls();
+  }
 }
 
 function stateBadge(value) {
@@ -371,7 +899,7 @@ function updateControls() {
   document.querySelectorAll('.group-action').forEach((button) => { button.disabled = locked; });
   document.querySelectorAll('.manage-action').forEach((button) => { button.disabled = locked; });
   document.querySelectorAll('.metadata-write-action').forEach((button) => { button.disabled = locked || button.dataset.blocked === 'true'; });
-  document.querySelectorAll('.favorite-write').forEach((button) => { button.disabled = locked; });
+  document.querySelectorAll('.favorite-write, .work-display-name-edit').forEach((button) => { button.disabled = locked; });
   document.querySelectorAll('.group-control').forEach((control) => {
     control.disabled = locked || control.dataset.blocked === 'true';
   });
@@ -390,7 +918,8 @@ function updateControls() {
   document.querySelectorAll('.disk-action').forEach((button) => {
     button.disabled = locked || button.dataset.blocked === 'true';
   });
-  for (const id of ['release-cover-file', 'release-locale-select', 'release-locale-save', 'release-cover-upload']) {
+  for (const id of ['release-cover-file', 'release-locale-select', 'release-locale-save', 'release-cover-upload',
+    'work-name-cover-file', 'work-name-cover-upload']) {
     const control = byId(id);
     if (control) control.disabled = locked || control.dataset.blocked === 'true';
   }
@@ -432,6 +961,7 @@ class RequestError extends Error {
     this.status = status;
     this.code = body?.code;
     this.workId = body?.workId;
+    this.body = body;
   }
 }
 
@@ -479,9 +1009,7 @@ async function loadState() {
   }
   rebuildLibraryIndex();
   model.stale = false;
-  syncLocalNotice();
   byId('desktop-mode').textContent = data.capabilities?.openRelease ? '桌面模式 · 可打开本地目录' : '仅管理记录';
-  byId('import-metadata-batch-link').hidden = data.capabilities?.importMetadataBatch !== true;
 }
 
 async function refresh(manual = false) {
@@ -498,7 +1026,6 @@ async function refresh(manual = false) {
       homeFirstCoverCheckDone = false;
     }
     renderAll();
-    if (model.view === 'metadata') void loadImportMetadataQueue(model.importQueueBefore);
     if (model.healthLoaded || model.view === 'health') await loadHealth();
     if (model.statsLoaded || model.view === 'stats') await loadStats();
     if (model.trashLoaded || model.view === 'trash') await loadTrash();
@@ -558,7 +1085,6 @@ function viewFromLocation() {
   const url = new URL(location.href);
   const hash = url.hash.replace(/^#\/?(?:view-)?/u, '');
   const route = hash === 'main' ? url.searchParams.get('view') : hash || url.searchParams.get('view');
-  if (['new-game-metadata', 'import-metadata', 'import-metadata-queue'].includes(route)) return 'metadata';
   return Object.hasOwn(VIEW_TEXT, route) ? route : 'home';
 }
 
@@ -568,12 +1094,8 @@ function setView(view, focus = true, updateUrl = true) {
   if (updateUrl && (previous !== view || viewFromLocation() !== view)) {
     const url = new URL(location.href);
     url.searchParams.delete('view');
-    url.hash = view === 'home' ? '' : view === 'metadata' ? 'new-game-metadata' : view;
+    url.hash = view === 'home' ? '' : view;
     history.pushState(null, '', url);
-  }
-  if (previous === 'metadata' && view !== previous) {
-    clearTimeout(model.importQueueTimer);
-    model.importQueueRequest++;
   }
   model.view = view;
   byId('main').dataset.currentView = view;
@@ -591,14 +1113,14 @@ function setView(view, focus = true, updateUrl = true) {
   });
   Object.keys(VIEW_TEXT).forEach((key) => { byId(`view-${key}`).hidden = key !== view; });
   if (previous !== view && view === 'home' && model.state) renderHome();
+  if (previous !== view && view === 'random' && model.state) renderRandom();
   if (previous !== view && view === 'library' && model.state) renderLibrary();
   if (view === 'health' && !model.healthLoaded && !model.healthLoading) loadHealth();
   if (view === 'stats' && !model.statsLoaded && !model.statsLoading) loadStats();
-  if (view === 'match' && !model.matchLoaded && !model.matchLoading) loadMatchWorkbench();
   if (view === 'intake' && !model.draftsLoaded && !model.draftsLoading) loadDrafts();
   if (view === 'duplicates' && (previous !== view || !model.duplicatesLoaded)) void loadDuplicates();
+  if (view === 'center') void loadCenter();
   if (view === 'import') renderImportForm();
-  if (view === 'metadata' && previous !== view && model.state) void loadImportMetadataQueue(null);
   if (view === 'trash' && !model.trashLoaded && !model.trashLoading) loadTrash();
   if (view === 'migrate') {
     if (!model.renameLoaded && !model.renameLoading) loadRenamePlan();
@@ -647,7 +1169,7 @@ function renderAll({ keepBrowsePosition = false } = {}) {
   renderMtool();
   renderLibrary({ keepCoverPosition: keepBrowsePosition });
   renderHome({ keepSelection: keepBrowsePosition });
-  renderMatch();
+  renderRandom();
   renderGroups();
   renderIntake();
   renderDuplicates();
@@ -1367,6 +1889,50 @@ function renderReleaseTags(item) {
   holder.toggleAttribute('data-empty', !tags.length);
 }
 
+function releaseTagTarget() {
+  return model.releaseDetailItems?.[0] ?? null;
+}
+
+function openReleaseTagEditor() {
+  const item = releaseTagTarget();
+  if (!item) return;
+  if (!canWrite()) { showNotice('error', '当前为只读模式，无法修改标签。'); return; }
+  releaseTagPicker.setLabels(asList(item.tags));
+  byId('release-tags-picker').hidden = false;
+  byId('release-tags-editor-actions').hidden = false;
+  byId('release-tags-edit').hidden = true;
+  setReleaseFeedback('');
+  releaseTagPicker.focus();
+}
+
+function closeReleaseTagEditor() {
+  byId('release-tags-picker').hidden = true;
+  byId('release-tags-editor-actions').hidden = true;
+  byId('release-tags-edit').hidden = false;
+}
+
+async function saveReleaseTags() {
+  const item = releaseTagTarget();
+  if (!item || !canWrite()) return;
+  const before = new Set(asList(item.tags));
+  const next = releaseTagPicker.getLabels();
+  const add = next.filter((label) => !before.has(label));
+  const remove = [...before].filter((label) => !next.includes(label));
+  if (!add.length && !remove.length) { closeReleaseTagEditor(); return; }
+  setBusy(true);
+  try {
+    await request('/api/work-tags', { workIds: [item.workId], add, remove });
+    await loadState();
+    renderAll();
+    refreshReleaseDetailItems();
+    closeReleaseTagEditor();
+    renderReleaseDetails();
+    setReleaseFeedback('success', '标签已保存。');
+  } catch (error) {
+    setReleaseFeedback('error', error.message);
+  } finally { setBusy(false); }
+}
+
 const CONTENT_TYPE_OPTIONS = [['', '未分类'], ['RPG', 'RPG'], ['ADV', 'ADV / 文字冒险'], ['ACT', 'ACT'], ['SLG', 'SLG'], ['OTHER', '其他']];
 const METADATA_SOURCES = {
   dlsite: ['DLsite', (q) => `https://www.dlsite.com/maniax/fsr/=/keyword/${encodeURIComponent(q)}`],
@@ -1787,16 +2353,78 @@ function appendSearchHits(node, hits, words) {
   const preview = el('small', 'search-hits');
   const labels = [...new Set(hits.map((hit) => hit.label))];
   preview.append(document.createTextNode(`命中：${labels.join('、')}`));
+  const scopedLabels = new Set(['封面/列表名', '详情标题']);
+  const scopedHits = labels.filter((label) => scopedLabels.has(label)).map((label) => hits.find((hit) => hit.label === label));
   const first = hits.find((hit) => !['作品名', '目录', '完整目录'].includes(hit.label));
-  if (first) {
+  for (const hit of scopedHits.length ? scopedHits : [first].filter(Boolean)) {
     preview.append(' · ');
     const excerpt = el('span');
-    const at = first.text.indexOf(first.matched[0]);
-    const value = first.value.length <= 95 ? first.value : `${at > 24 ? '…' : ''}${first.value.slice(Math.max(0, at - 24), Math.max(0, at - 24) + 95)}…`;
+    const at = hit.text.indexOf(hit.matched[0]);
+    const value = hit.value.length <= 95 ? hit.value : `${at > 24 ? '…' : ''}${hit.value.slice(Math.max(0, at - 24), Math.max(0, at - 24) + 95)}…`;
+    if (scopedHits.length > 1) excerpt.append(`${hit.label}：`);
     appendHighlight(excerpt, value, words);
     preview.append(excerpt);
   }
   node.append(preview);
+}
+
+function browseNameHits(item, words, mode, fields = model.libraryIndex.get(item.id) ?? []) {
+  if (mode === 'home') {
+    const parentSeries = model.series.find((series) => series.id === item.seriesId);
+    const initials = words.length && parentSeries && model.dictionary ? pinyinInitials(parentSeries.name, model.dictionary) : '';
+    const chapter = parentSeries?.works.find((entry) => entry.id === item.workId);
+    const seriesFields = [parentSeries?.name, parentSeries?.titleJp, initials, chapter && groupWorkLabel(chapter)];
+    const remaining = words.filter((word) => !seriesFields.some((value) => normalized(value).includes(word)));
+    const hits = matchRelease(fields, remaining, true, false);
+    if (hits === null || remaining.length === words.length) return hits;
+    // Keep the work's own highlights even when another term requires the series context.
+    const visibleWords = words.filter((word) => matchRelease(fields, [word], true, false) !== null);
+    return matchRelease(fields, visibleWords, true, false);
+  }
+  return matchRelease(fields, words, byId('library-pinyin').checked, byId('library-romaji').checked);
+}
+
+function appendBrowseHits(node, versions, words, mode = 'library') {
+  if (!words.length) return;
+  const holder = el('div', 'work-display-name-hits');
+  holder.dataset.workNameHitIds = [...new Set(versions.map((item) => item.workId))].join(' ');
+  const update = () => {
+    holder.replaceChildren();
+    appendSearchHits(holder, versions.flatMap((item) => browseNameHits(item, words, mode) ?? []), words);
+    holder.hidden = !holder.firstChild;
+  };
+  browseHitBindings.set(holder, update);
+  update();
+  node.append(holder);
+}
+
+function applyWorkDisplayName(workId, scope, name) {
+  const { key, lock } = WORK_NAME_SCOPE[scope];
+  const words = searchWords(byId('global-query').value);
+  const browse = ['home', 'library'].includes(model.view) ? model.view : null;
+  const inState = model.releasesByWork.get(workId) ?? [];
+  const inDetail = model.releaseDetailItems.filter((item) => item.workId === workId);
+  for (const item of new Set([...inState, ...inDetail])) {
+    item[key] = name;
+    item[lock] = name != null;
+  }
+  let resultsChanged = false;
+  for (const item of inState) {
+    const fields = indexRelease(item, model.state.options.find((option) => option.id === item.tsId)?.label ?? '未标注',
+      categoryName(item.category), engineName(item.engine), model.dictionary);
+    if (words.length && browse) {
+      const previous = browseNameHits(item, words, browse);
+      const next = browseNameHits(item, words, browse, fields);
+      resultsChanged ||= (previous === null) !== (next === null);
+      if (browse === 'library' && model.libraryHits.has(item.id) && next) model.libraryHits.set(item.id, next);
+    }
+    model.libraryIndex.set(item.id, fields);
+  }
+  const attr = scope === 'cover' ? 'data-work-name-cover-id' : 'data-work-name-detail-id';
+  document.querySelectorAll(`[${attr}="${workId}"]`).forEach((node) => workNameBindings.get(node)?.());
+  if (resultsChanged && browse === 'home') renderHome({ preserveInspector: true });
+  else if (resultsChanged && browse === 'library') renderLibrary({ preserveKeyboard: true });
+  else document.querySelectorAll(`[data-work-name-hit-ids~="${workId}"]`).forEach((node) => browseHitBindings.get(node)?.());
 }
 
 async function runDesktop(action, item) {
@@ -1926,30 +2554,21 @@ function openLaunchMethod(item, { edit = false, error = '' } = {}) {
 function bindMtoolLocation(dialog) {
   const area = byId('launch-mtool-location');
   const button = byId('launch-mtool-location-pick');
-  const clearButton = byId('launch-mtool-location-clear');
   const status = byId('launch-mtool-location-state');
-  const first = byId('launch-mtool-first');
-  const firstPick = byId('launch-mtool-first-pick');
-  const firstSkip = byId('launch-mtool-first-skip');
   const cancel = byId('launch-method-cancel');
   area.hidden = model.state.capabilities?.mtoolLocalLocation !== true;
-  button.onclick = null; clearButton.onclick = null; firstPick.onclick = null; firstSkip.onclick = null;
+  button.onclick = null;
   if (area.hidden) return;
   const path = '/api/settings/mtool-location';
   const help = '请选择包含官方入口脚本（「点我打开工具.bat」或英文入口）的 MTool 解压根目录。';
   let reading = true;
-  const applyLocation = (location, prefix = '') => {
-    if (model.state && location) model.state.preferences = { ...(model.state.preferences ?? {}), mtool: location };
-    const text = location?.ok && location.root
+  status.textContent = help;
+  const renderStatus = (location, prefix = '') => {
+    const state = location.ok && location.root
       ? `${location.configured ? '已选目录' : '当前默认目录'}：${location.root}`
-      : location?.problem || '尚无可用目录。';
-    status.textContent = `${prefix}${text}\n${help}`;
-    first.hidden = location?.ok === true;
-    clearButton.hidden = location?.configured !== true;
-    area.dataset.ok = String(location?.ok === true);
-    if (byId('settings-dialog').open) renderSettingsDialog();
+      : location.problem || '尚无可用目录。';
+    status.textContent = `${prefix}${state}\n${help}`;
   };
-  const renderStatus = applyLocation;
   const chooseDirectory = async () => {
     if (!canWrite() || !dialog.open) return;
     reading = false;
@@ -1973,169 +2592,13 @@ function bindMtoolLocation(dialog) {
       button.focus();
     }
   };
-  const clearDirectory = async () => {
-    if (!canWrite() || !dialog.open) return;
-    reading = false;
-    setBusy(true);
-    cancel.disabled = true;
-    dialog.setAttribute('aria-busy', 'true');
-    launchMethodFeedback('launch-method-error');
-    launchMethodFeedback('launch-method-status', '正在清除已保存的 MTool 目录…');
-    try {
-      const result = await request(path, { action: 'clear' }, { statusOnly: true });
-      renderStatus(result, '已清除已保存目录。');
-      launchMethodFeedback('launch-method-status');
-    } catch (error) {
-      launchMethodFeedback('launch-method-status');
-      launchMethodFeedback('launch-method-error', error.message);
-    } finally {
-      cancel.disabled = false;
-      dialog.removeAttribute('aria-busy');
-      setBusy(false);
-      clearButton.focus();
-    }
-  };
   button.onclick = chooseDirectory;
-  firstPick.onclick = chooseDirectory;
-  firstSkip.onclick = () => {
-    dialog.close();
-    showNotice('success', '已跳过本机 MTool 配置；普通启动和手动选择入口不受影响。');
-  };
-  clearButton.onclick = clearDirectory;
   const isCurrent = () => reading && dialog.open && button.onclick === chooseDirectory;
   request(path).then((data) => {
     if (isCurrent()) renderStatus(data);
   }).catch((error) => {
-    if (isCurrent()) {
-      status.textContent = `无法读取本机 MTool 目录：${error.message}\n${help}`;
-      first.hidden = false;
-    }
+    if (isCurrent()) status.textContent = `无法读取本机 MTool 目录：${error.message}\n${help}`;
   });
-}
-
-// ---------- 本机设置：MTool 目录与联网资料查询 ----------
-function preferences() {
-  return model.state?.preferences ?? { network: { lookupEnabled: true, noticeAcknowledged: false }, mtool: null };
-}
-
-function syncLocalNotice() {
-  const notice = byId('local-notice');
-  if (!notice) return;
-  notice.hidden = !model.state || preferences().network?.noticeAcknowledged === true;
-}
-
-function renderSettingsDialog() {
-  if (!model.state) return;
-  const pref = preferences();
-  const state = byId('settings-mtool-state');
-  const mtool = pref.mtool;
-  const canSetup = model.state.capabilities?.mtoolLocalLocation === true;
-  if (!canSetup) {
-    state.textContent = '当前不是 Windows 桌面模式，无法选择本机 MTool 目录。';
-    state.dataset.kind = '';
-  } else if (mtool?.ok && mtool.root) {
-    state.textContent = `${mtool.configured ? '已配置' : '使用默认目录'}：${mtool.root}${mtool.entryScript ? `（入口：${mtool.entryScript}）` : ''}`;
-    state.dataset.kind = 'ok';
-  } else if (mtool?.configured) {
-    state.textContent = `配置不可用：${mtool.root ?? ''}${mtool.problem ? `\n${mtool.problem}` : ''}`;
-    state.dataset.kind = 'warning';
-  } else {
-    state.textContent = '未配置（可选；不配置也能普通启动）';
-    state.dataset.kind = '';
-  }
-  byId('settings-mtool-pick').disabled = !canSetup || !canWrite();
-  byId('settings-mtool-clear').disabled = !canSetup || !canWrite() || mtool?.configured !== true;
-  byId('settings-network').checked = pref.network?.lookupEnabled !== false;
-  settingsFeedback('settings-mtool-feedback');
-  settingsFeedback('settings-network-feedback');
-}
-
-function settingsFeedback(id, message = '', kind = 'status') {
-  const node = byId(id);
-  node.textContent = message;
-  node.hidden = !message;
-  node.dataset.kind = kind;
-}
-
-function openSettings() {
-  if (!model.state) return;
-  renderSettingsDialog();
-  const dialog = byId('settings-dialog');
-  if (!dialog.open) dialog.showModal();
-  byId('settings-mtool-pick').focus();
-}
-
-async function pickMtoolFromSettings() {
-  if (!canWrite()) return;
-  byId('settings-mtool-pick').disabled = true;
-  setBusy(true);
-  try {
-    const result = await request('/api/settings/mtool-location', {}, { statusOnly: true });
-    if (model.state && result) model.state.preferences = { ...(model.state.preferences ?? {}), mtool: result };
-    renderSettingsDialog();
-    settingsFeedback('settings-mtool-feedback', result.cancelled ? '已取消，未更改设置。'
-      : result.ok ? '已保存 MTool 目录。需要时回到游戏再点「启动」。' : (result.problem || '无法使用此目录。'),
-    result.ok && !result.cancelled ? 'success' : 'status');
-  } catch (error) {
-    settingsFeedback('settings-mtool-feedback', error.message, 'error');
-  } finally {
-    byId('settings-mtool-pick').disabled = false;
-    setBusy(false);
-  }
-}
-
-async function clearMtoolFromSettings() {
-  if (!canWrite()) return;
-  byId('settings-mtool-clear').disabled = true;
-  setBusy(true);
-  try {
-    const result = await request('/api/settings/mtool-location', { action: 'clear' }, { statusOnly: true });
-    if (model.state && result) model.state.preferences = { ...(model.state.preferences ?? {}), mtool: result };
-    renderSettingsDialog();
-    settingsFeedback('settings-mtool-feedback', '已清除本机 MTool 目录设置。普通启动不受影响。', 'success');
-  } catch (error) {
-    settingsFeedback('settings-mtool-feedback', error.message, 'error');
-  } finally {
-    byId('settings-mtool-clear').disabled = false;
-    setBusy(false);
-  }
-}
-
-async function setNetworkLookup(enabled) {
-  if (!canWrite()) return;
-  byId('settings-network').disabled = true;
-  setBusy(true);
-  try {
-    const data = await request('/api/settings/network', { lookupEnabled: enabled });
-    if (model.state) {
-      model.state.preferences = { ...(model.state.preferences ?? {}), network: { ...(model.state.preferences?.network ?? {}), ...data.network } };
-    }
-    renderSettingsDialog();
-    settingsFeedback('settings-network-feedback',
-      enabled ? '已开启联网资料查询。新入库的游戏会按说明发送清理后的公开标题。' : '已关闭联网资料查询；不会发出任何资料查询。', 'success');
-  } catch (error) {
-    byId('settings-network').checked = preferences().network?.lookupEnabled !== false;
-    settingsFeedback('settings-network-feedback', error.message, 'error');
-  } finally {
-    byId('settings-network').disabled = false;
-    setBusy(false);
-  }
-}
-
-async function acknowledgeNetworkNotice() {
-  if (!canWrite()) return;
-  byId('local-notice-ack').disabled = true;
-  try {
-    const data = await request('/api/settings/network-notice', { acknowledged: true });
-    if (model.state) {
-      model.state.preferences = { ...(model.state.preferences ?? {}), network: { ...(model.state.preferences?.network ?? {}), ...data.network } };
-    }
-    syncLocalNotice();
-  } catch (error) {
-    showNotice('error', error.message);
-  } finally {
-    byId('local-notice-ack').disabled = false;
-  }
 }
 
 async function saveLaunchMethod(item, method, previousMethod) {
@@ -2169,11 +2632,6 @@ async function saveLaunchMethod(item, method, previousMethod) {
   } catch (error) {
     launchMethodFeedback('launch-method-status');
     launchMethodFeedback('launch-method-error', error.message + (!error.status ? ' 保存结果未知，请关闭此处并刷新数据后核对。' : ''));
-    if (error.code === 'DESKTOP_MTOOL_NOT_CONFIGURED') {
-      // 第一次点 MTool 且没有可用配置：把下载 / 选择目录 / 暂不使用直接摆出来。
-      byId('launch-mtool-first').hidden = false;
-      byId('launch-mtool-first-pick').focus();
-    }
   } finally {
     select.value = previousMethod;
     setBusy(false);
@@ -2230,18 +2688,6 @@ function startRelease(item, afterLaunch) {
 
 byId('launch-method-cancel').addEventListener('click', () => byId('launch-method-dialog').close());
 byId('launch-method-dialog').addEventListener('cancel', (event) => { if (model.busy) event.preventDefault(); });
-byId('open-settings').addEventListener('click', () => {
-  if (byId('nav-toolbox').open) byId('nav-toolbox').open = false;
-  openSettings();
-});
-byId('local-notice-ack').addEventListener('click', () => { void acknowledgeNetworkNotice(); });
-byId('local-notice-settings').addEventListener('click', openSettings);
-byId('settings-mtool-pick').addEventListener('click', () => { void pickMtoolFromSettings(); });
-byId('settings-mtool-clear').addEventListener('click', () => { void clearMtoolFromSettings(); });
-byId('settings-network').addEventListener('change', (event) => { void setNetworkLookup(event.target.checked); });
-for (const button of document.querySelectorAll('[data-close-settings]')) {
-  button.addEventListener('click', () => byId('settings-dialog').close());
-}
 
 function releaseActions(item, showDetails, { chooseChapter } = {}) {
   const group = el('div', 'release-actions');
@@ -2286,7 +2732,9 @@ function showReleaseDetails(items, { drawer = false, importReview = false } = {}
   if (!importReview) recordRecent(items[0]);
   renderReleaseDetails();
   dialog.showModal();
-  if (importReview) dialog.scrollTop = 0;
+  // The dialog keeps a fixed header and scrolls only its body, so reset that scroller.
+  byId('release-dialog').querySelector('.bc-release-body')?.scrollTo({ top: 0 });
+  dialog.focus({ preventScroll: true });
 }
 
 function renderReleaseDraft(item) {
@@ -2334,6 +2782,7 @@ function renderReleaseDraft(item) {
 // ---------- 版本详情：联网搜索只读；选中来源并确认后才应用 ----------
 const RELEASE_METADATA_SOURCES = new Map([
   ['dlsite', 'DLsite'], ['steam', 'Steam'], ['vndb', 'VNDB'], ['bangumi', 'Bangumi'], ['brave', 'Brave 网页线索'],
+  ['source-post', '资源帖（未核验）'],
 ]);
 const RELEASE_METADATA_STATUS = new Map([
   ['ok', '已完成'], ['partial', '部分完成'], ['error', '查询失败'], ['skipped', '未查询'],
@@ -2341,6 +2790,7 @@ const RELEASE_METADATA_STATUS = new Map([
 ]);
 const RELEASE_METADATA_MATCH = new Map([
   ['id', '条目编号匹配'], ['exact', '标题完全匹配'], ['related', '相关名称'], ['clue', '仅作线索'],
+  ['post', '资源帖公开信息'],
 ]);
 
 function metadataHttpsUrl(value) {
@@ -2351,8 +2801,30 @@ function metadataHttpsUrl(value) {
   } catch { return null; }
 }
 
+function releaseMetadataPostImageUrl() {
+  return null;
+}
+
+// A supported resource-post URL anywhere in the pasted text wins over the other lines,
+// so pasting "URL + 标题" still reads the post instead of silently searching by title.
+function resourcePostUrlIn() {
+  return null;
+}
+
 function releaseMetadataCover(candidate) {
   const newFlow = model.state?.capabilities?.releaseMetadataFields === true;
+  if (candidate.source === 'source-post') {
+    const src = newFlow ? releaseMetadataPostImageUrl(candidate.coverUrl) : null;
+    if (!src) return null;
+    const postCover = el('div', 'dlsite-result-cover');
+    const image = el('img');
+    image.loading = 'lazy';
+    image.alt = '';
+    image.addEventListener('error', () => { postCover.remove(); }, { once: true });
+    image.src = `/api/metadata/cover?${new URLSearchParams({ url: src, source: 'source-post' })}`;
+    postCover.append(image);
+    return postCover;
+  }
   if (newFlow ? candidate.verified !== true || candidate.source === 'brave'
     : candidate.source !== 'dlsite' && candidate.source !== 'vndb') return null;
   const url = metadataHttpsUrl(candidate.coverUrl);
@@ -2362,7 +2834,7 @@ function releaseMetadataCover(candidate) {
   const image = el('img');
   image.loading = 'lazy';
   image.alt = '';
-  image.addEventListener('error', () => { cover.textContent = '封面不可用'; }, { once: true });
+  image.addEventListener('error', () => { cover.remove(); }, { once: true });
   const params = new URLSearchParams({ url: url.href });
   if (newFlow) params.set('source', candidate.source);
   image.src = `/api/metadata/cover?${params}`;
@@ -2423,8 +2895,7 @@ function releaseDescriptionSource(value) {
 }
 
 async function applyReleaseSynopsis(item, candidate, selection, status) {
-  const active = () => byId('release-dialog').open && currentReleaseItem()?.id === item.id
-    && currentReleaseItem()?.workId === selection.workId;
+  const active = () => metadataPanelActive(status, item, selection);
   if (!canWrite() || !active()) return;
   const source = RELEASE_METADATA_SOURCES.get(candidate.source);
   setBusy(true);
@@ -2442,9 +2913,11 @@ async function applyReleaseSynopsis(item, candidate, selection, status) {
     renderLibrary();
     const message = data.changed ? `已应用 ${source} 简介。` : `已在使用这条 ${source} 简介。`;
     if (active()) {
-      renderReleaseDescription(currentReleaseItem());
+      if (byId('release-dialog').open) {
+        renderReleaseDescription(currentReleaseItem());
+        setReleaseFeedback('success', message);
+      }
       status.textContent = message;
-      setReleaseFeedback('success', message);
     } else showNotice('success', message);
   } catch (error) {
     const uncertain = !error.status || error.status === 403 || error.status >= 500;
@@ -2466,9 +2939,16 @@ function releaseMetadataContext(item, candidate, selection) {
     workId: selection.workId, source: candidate.source, id: candidate.id };
 }
 
+// Whether an inline metadata search panel (release dialog or rename dialog) is still live.
+function metadataPanelActive(status, item, selection) {
+  if (!status?.isConnected) return false;
+  const release = currentReleaseItem();
+  if (byId('release-dialog').open && release?.id === item.id) return release?.workId === selection.workId;
+  return Boolean(status.closest('#work-display-name-metadata'));
+}
+
 async function applySelectedReleaseMetadata(item, candidate, selection, fields, status) {
-  const active = () => byId('release-dialog').open && status.isConnected
-    && currentReleaseItem()?.id === item.id && currentReleaseItem()?.workId === selection.workId;
+  const active = () => metadataPanelActive(status, item, selection);
   if (!canWrite() || !active() || selection.invalid) return;
   const notifyFields = () => status.closest('.dlsite-results')?.querySelectorAll('.release-metadata-candidate-fields')
     .forEach((holder) => holder.dispatchEvent(new Event('metadata-fields-changed')));
@@ -2483,8 +2963,7 @@ async function applySelectedReleaseMetadata(item, candidate, selection, fields, 
       selection.invalid = true;
       notifyFields();
       status.closest('.dlsite-results')?.dispatchEvent(new Event('import-review-applied'));
-      if (model.view === 'metadata') void loadImportMetadataQueue(model.importQueueBefore);
-    }
+      }
     if (fields.includes('cover')) {
       model.coverState.delete(item.workId);
       homeCoverRanks.delete(item.workId);
@@ -2493,13 +2972,22 @@ async function applySelectedReleaseMetadata(item, candidate, selection, fields, 
     await loadState();
     renderAll();
     refreshReleaseDetailItems();
+    refreshCenterAfterReview();
+    // Rename dialog: after applying metadata, refresh step ② so its query follows the applied
+    // RJ/Japanese title immediately (pre-fill only, never an automatic archive request).
+    if (byId('work-display-name-dialog')?.open) {
+      const fresh = workNameCoverItem();
+      if (fresh) renderSavedataPanel(byId('work-display-name-savedata'), fresh, { standalone: true });
+    }
     const names = asList(result.changedFields).map((key) => RELEASE_METADATA_FIELDS.get(key)).filter(Boolean).join('、');
     const message = result.changed ? `已应用${names || '所选资料'}。` : '所选资料已是最新，无需修改。';
     if (active()) {
-      renderReleaseDetails({ keepMetadata: true });
+      if (byId('release-dialog').open) {
+        renderReleaseDetails({ keepMetadata: true });
+        setReleaseFeedback('success', message);
+      }
       notifyFields();
       status.textContent = message;
-      setReleaseFeedback('success', message);
     } else showNotice('success', message);
   } catch (error) {
     const uncertain = Boolean(result) || !error.status || error.status === 403;
@@ -2538,10 +3026,14 @@ function renderCandidateMetadataFields(holder, item, initial, selection, locked,
     if (candidate.verified && linked && searchLinked) {
       holder.append(makeButton('查找关联的 Bangumi 中文资料', 'button secondary compact', () => searchLinked(linked)));
     }
-    if (locked || selection?.workId !== item.workId || !candidate.verified) {
+    const applicablePost = candidate.source === 'source-post' && candidate.match === 'post';
+    if (locked || selection?.workId !== item.workId || (!candidate.verified && !applicablePost)) {
       holder.append(el('p', 'meta', locked ? '作品资料已锁定 · 仅供预览'
         : !candidate.verified ? '仅供查看 · 此线索未核验' : '来源没有可应用的作品资料。'));
       return;
+    }
+    if (applicablePost) {
+      holder.append(el('p', 'help', '资源帖信息未核验：只读取了帖子公开文字，请自行核对是否同一作品；勾选字段并确认后才会写入，也不会绑定番号。'));
     }
     let translate;
     if (candidate.canTranslateDescription && !candidate.translatedDescription) {
@@ -2589,7 +3081,9 @@ function renderCandidateMetadataFields(holder, item, initial, selection, locked,
       const control = el('input');
       control.type = 'checkbox';
       const replacing = key !== 'tags' && Boolean(selection.currentFields?.[key]);
-      control.checked = importReview ? (reviewPicks.get(key) ?? true) : key !== 'displayName' && !replacing;
+      // A resource-post candidate is unverified: never preselect any of its fields.
+      control.checked = importReview ? (reviewPicks.get(key) ?? true)
+        : candidate.source !== 'source-post' && key !== 'displayName' && !replacing;
       const proposed = { titleJp: candidate.titleJp, titleZh: candidate.titleZh, maker: candidate.maker,
         releaseDate: candidate.releaseDate, aliases: asList(candidate.aliases).join(' / '),
         displayName: candidate.displayName ? `${display(selection.currentFields?.displayName, releaseName(item))} → ${candidate.displayName}` : null }[key];
@@ -2667,20 +3161,33 @@ function renderCandidateMetadataFields(holder, item, initial, selection, locked,
 function releaseMetadataCard(item, candidate, selection, descriptionLocked, callbacks) {
   const source = RELEASE_METADATA_SOURCES.get(candidate.source) ?? '未知来源';
   const title = display(candidate.titleZh, display(candidate.titleJp, display(candidate.title, display(candidate.id, '无标题'))));
-  const card = el('article', 'dlsite-result');
+  const card = el('article', 'dlsite-result release-metadata-card');
+  card.dataset.metadataSource = candidate.source;
   let choice;
   const cover = releaseMetadataCover(candidate);
-  if (cover) card.append(cover);
+  if (cover) {
+    card.append(cover);
+    makeImageZoomable(cover, () => {
+      const image = cover.querySelector('img');
+      openImageLightbox(image?.currentSrc || image?.src, {
+        title, subtitle: [source, candidate.id].filter(Boolean).join(' · '), details: candidate.maker ?? '',
+      });
+    });
+  } else card.classList.add('no-cover');
   const body = el('div', 'dlsite-result-body');
+  const details = el('div', 'release-metadata-details');
   const labels = el('ul', 'release-metadata-labels');
   labels.append(el('li', '', source), el('li', '', RELEASE_METADATA_MATCH.get(candidate.match) ?? '匹配类型未知'),
     el('li', '', candidate.verified === true ? '来源条目已核验' : '来源条目未核验'));
   if (candidate.verified && candidate.description && metadataIsChinese(candidate.descriptionLanguage)) labels.append(el('li', '', '来源中文简介'));
+  if (candidate.source === 'source-post' && candidate.description) labels.append(el('li', '', '资源帖公开简介'));
   if (callbacks.importReview) {
     labels.children[0].classList.add('metadata-provider');
     if (candidate.verified) labels.children[2].classList.add('metadata-verified');
   }
-  body.append(labels, el('h4', '', title));
+  const top = el('div', 'candidate-top');
+  top.append(labels);
+  body.append(top, el('h4', '', title));
   const alternateTitle = [candidate.titleJp, candidate.title].find((name) => name && name !== title);
   if (alternateTitle) body.append(el('p', 'meta', alternateTitle));
   const originLabel = candidate.source === 'brave' ? metadataHttpsUrl(candidate.url)?.hostname : candidate.rj || candidate.id;
@@ -2711,7 +3218,7 @@ function releaseMetadataCard(item, candidate, selection, descriptionLocked, call
     link.href = url.href;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    body.append(link);
+    top.append(link);
   }
   if (model.state.capabilities?.releaseMetadataFields) {
     const fields = el('div', 'release-metadata-candidate-fields');
@@ -2721,7 +3228,7 @@ function releaseMetadataCard(item, candidate, selection, descriptionLocked, call
       choice = el('details', 'release-description-box import-metadata-choice');
       choice.setAttribute('name', 'import-metadata-choice');
       choice.append(el('summary', '', '核对资料并选择字段'), fields);
-    } else body.append(fields);
+    } else details.append(fields);
   } else {
   if (candidate.description) {
     const preview = el('details', 'release-description-box');
@@ -2740,8 +3247,8 @@ function releaseMetadataCard(item, candidate, selection, descriptionLocked, call
       });
     });
     apply.disabled = !canWrite();
-    body.append(apply, feedback);
-  } else body.append(el('p', 'meta', candidate.source === 'brave' || !candidate.verified
+    details.append(apply, feedback);
+  } else details.append(el('p', 'meta', candidate.source === 'brave' || !candidate.verified
     ? '仅供查看 · 此线索未核验' : selection && selection.workId !== item.workId
       ? '本地作品已变更，请刷新后重新搜索。' : descriptionLocked && candidate.description
         ? '作品资料已锁定 · 简介仅供预览' : '来源没有提供可应用的简介。'));
@@ -2761,28 +3268,82 @@ function releaseMetadataCard(item, candidate, selection, descriptionLocked, call
       });
     });
     fill.disabled = !canWrite();
-    body.append(fill);
+    details.append(fill);
   }
   card.append(body);
+  if (details.childElementCount) card.append(details);
   if (choice) card.append(choice);
   return card;
 }
 
-function renderReleaseMetadataSearch(item) {
-  const holder = byId('release-metadata-search');
+// Public resource-post summary: everything shown here was read from the post itself and is
+// explicitly unverified. Download links, passwords and contacts are never collected.
+function releaseMetadataPostSummary(post) {
+  const section = el('section', 'release-metadata-post');
+  section.dataset.postId = String(post.postId ?? '');
+  const head = el('div', 'release-metadata-post-head');
+  head.append(el('h4', '', '已读取资源帖信息（未核验）'));
+  section.append(head,
+    el('p', 'help', '只读取帖子公开标题、名称、社团、日期、简介和预览图；不读取下载链接、提取码、密码或联系方式，也不会自动应用。'));
+  const facts = el('dl', 'detail-list release-metadata-post-facts');
+  for (const [label, value] of [['公开标题', post.title], ['日文原名', post.titleJp], ['中文名', post.titleZh],
+    ['社团', post.circle], ['发售日期', post.releaseDate]]) {
+    if (value) addDetail(facts, label, value);
+  }
+  if (facts.children.length) section.append(facts);
+  if (post.description) section.append(el('p', 'release-metadata-post-description', post.description));
+  const images = asList(post.images).slice(0, 3).map(releaseMetadataPostImageUrl).filter(Boolean);
+  if (images.length) {
+    const gallery = el('div', 'release-metadata-post-images');
+    for (const src of images) {
+      const image = el('img');
+      image.loading = 'lazy';
+      image.alt = '';
+      image.src = `/api/metadata/cover?${new URLSearchParams({ url: src, source: 'source-post' })}`;
+      image.addEventListener('error', () => image.remove(), { once: true });
+      gallery.append(image);
+    }
+    section.append(gallery);
+  }
+  if (metadataHttpsUrl(post.url)) {
+    const link = el('a', 'dlsite-result-link', '打开资源帖 ↗');
+    link.href = post.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    section.append(link);
+  }
+  return section;
+}
+
+// Local fallback for the auto-search failure path: the same titles the server would prefer.
+function metadataLocalTerms(item) {
+  const values = [display(item?.titleJp, ''), display(item?.titleCnRaw, ''), display(item?.titleCn, '')]
+    .map((value) => String(value).replace(/[\r\n\u2028\u2029]+/gu, ' ').trim())
+    .filter((value) => value.length >= 2);
+  const rj = String(item?.rj ?? '').match(/^RJ\d{6,8}$/iu)?.[0]?.toUpperCase();
+  const terms = [];
+  for (const value of values) if (!terms.includes(value)) terms.push(value);
+  if (rj && !terms.includes(rj)) terms.push(rj);
+  return terms.slice(0, 3);
+}
+
+function renderMetadataSearchPanel(holder, item, { standalone = false } = {}) {  const idPrefix = standalone ? 'work-display-name-metadata' : 'release-metadata';
+  holder.classList.add('lookup-panel', 'lookup-metadata');
   const modern = model.state.capabilities?.releaseMetadataFields === true;
-  const importReview = modern && model.importReviewId === item.id;
+  const importReview = !standalone && modern && model.importReviewId === item.id;
   const help = el('p', 'help', importReview
     ? '先确认候选是同一作品，再勾选要应用的字段。确认前不会修改游戏资料。'
     : modern
-      ? '自动匹配优先读取当前版本游戏文件里的可信标题，尝试以全名、短标题和副标题检索；未读到可信标题时，才使用已核验的番号。手动搜索可以输入全名、短标题、副标题、番号或条目链接。两种方式都只返回候选，确认前不会写入游戏库。'
+      ? '自动匹配优先使用已应用的日文名，其次读取程序内可信的日文标题；日文标题都未命中时才用其它标题兜底，并标注来源。手动搜索可输入全名、短标题、副标题、番号或条目链接。两种方式都只返回候选，确认前不会写入游戏库。'
       : '可用作品全名、短标题或副标题模糊搜索，也可粘贴 DLsite 番号或支持的来源链接。留空时尝试读取游戏包内的标题，不使用目录名。搜索不会写入库；可预览结果，再选择要应用的简介。');
-  help.id = 'release-metadata-help';
+  help.id = `${idPrefix}-help`;
   const query = el('textarea');
-  query.id = 'release-metadata-query';
+  query.id = `${idPrefix}-query`;
   query.rows = 3;
   query.maxLength = 500;
-  query.placeholder = '例如：短标题、副标题、VJ015296，或作品条目链接（最多 3 行）';
+  query.placeholder = model.state?.capabilities?.sourcePostSearch === true
+    ? '例如：短标题、副标题、VJ015296、作品条目链接或资源帖链接（最多 3 行）'
+    : '例如：短标题、副标题、VJ015296，或作品条目链接（最多 3 行）';
   query.setAttribute('aria-describedby', help.id);
   // Legacy imports can initialize both title fields from the folder basename.
   const storedTitle = display(item.titleJp, '').trim();
@@ -2790,10 +3351,14 @@ function renderReleaseMetadataSearch(item) {
   query.value = storedTitle !== folderLabel && storedTitle !== item.displayName
     && storedTitle.length <= query.maxLength && !/[\r\n]/.test(storedTitle) ? storedTitle : '';
   const status = el('p', 'help release-metadata-status');
+  status.id = `${idPrefix}-status`;
   status.setAttribute('role', 'status');
+  let lastPlanned = [];
   const results = el('div', 'dlsite-results');
   const clearResults = () => results.replaceChildren();
-  const active = () => holder.contains(query) && byId('release-dialog').open && currentReleaseItem()?.id === item.id;
+  // In the rename dialog the same panel runs beside a possibly-open release dialog.
+  const active = () => holder.contains(query)
+    && (standalone ? Boolean(holder.closest('dialog[open]')) : byId('release-dialog').open && currentReleaseItem()?.id === item.id);
   let poll = 0;
   let applyFinished = false;
   const stopPolling = () => { clearTimeout(poll); poll = 0; };
@@ -2828,9 +3393,25 @@ function renderReleaseMetadataSearch(item) {
     if (automate) automate.disabled = true;
     query.readOnly = true;
     try {
-      const data = await request('/api/metadata/search', modern
-        ? { mode, releaseId: item.id, ...(mode === 'manual' ? { query: text } : {}), ...(importReview && { importReview: true }) }
-        : { query: text, releaseId: item.id });
+      // Keep the post URL alone so the server reads it even if other lines were pasted too.
+      const sentQuery = mode === 'manual' ? (resourcePostUrlIn(text) ?? text) : text;
+      let data;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          data = await request('/api/metadata/search', modern
+            ? { mode, releaseId: item.id, ...(mode === 'manual' ? { query: sentQuery } : {}), ...(importReview && { importReview: true }) }
+            : { query: sentQuery, releaseId: item.id });
+          break;
+        } catch (error) {
+          if (!active()) return;
+          if (error?.status === 429 && attempt < 20) {
+            status.textContent = '自动检索进行中，正在等待空闲后重试…';
+            await new Promise((done) => setTimeout(done, 1500));
+            continue;
+          }
+          throw error;
+        }
+      }
       if (!active()) return;
       const importStatus = mode === 'auto' ? (data.errorCode === 'IMPORT_METADATA_STALE' ? 'stale' : data.importStatus) : undefined;
       if (importReview && mode === 'auto' && ['queued', 'searching'].includes(importStatus)) {
@@ -2839,7 +3420,9 @@ function renderReleaseMetadataSearch(item) {
         return;
       }
       const nativeChinese = (candidate) => candidate.verified && candidate.description && metadataIsChinese(candidate.descriptionLanguage);
-      const candidates = asList(data.candidates).slice();
+      const all = asList(data.candidates).slice();
+      const postCandidates = all.filter((candidate) => candidate.source === 'source-post');
+      const candidates = all.filter((candidate) => candidate.source !== 'source-post');
       if (modern) {
         const strongMatch = ({ match }) => match === 'id' || match === 'exact';
         candidates.sort((a, b) => Number(strongMatch(b)) - Number(strongMatch(a)) || Number(Boolean(nativeChinese(b))) - Number(Boolean(nativeChinese(a))));
@@ -2848,19 +3431,38 @@ function renderReleaseMetadataSearch(item) {
       const sources = asList(data.sources);
       const hasPartialFailure = sources.some(({ status: state }) => ['partial', 'error', 'rate_limited'].includes(state));
       const fallback = '可手动输入标题、番号或来源链接，或关闭后继续审核。';
-      const noTitleHint = canUseSourcePostTitle()
-        ? '可回到「新游戏资料审核」列表，补充原帖公开标题后重新排队。' : fallback;
+      const noTitleHint = '可到「游戏资料」用手动查找补充标题，或稍后重试。';
       const importFailure = ({ 'no-title': `未读到可信标题或已核验番号，未进行标题搜索。${noTitleHint}`,
         'no-match': `自动搜索未找到候选。${fallback}`, error: `自动搜索未完成。可重试。${fallback}`,
         stale: `本地版本有变更。可重新匹配。${fallback}`,
         applied: '此版本的资料审核已完成。', dismissed: '已跳过此版本的资料审核。' })[importStatus];
       if (importReview) retry.hidden = mode !== 'auto' || !['error', 'no-match', 'no-title', 'stale'].includes(importStatus);
-      status.textContent = candidates.length ? `找到 ${count(candidates.length)} 条候选；请核对本地游戏是否为同一作品。${hasPartialFailure ? '部分查询未完成，详见渠道状态。' : ''}`
-        : `${importFailure || '未取得候选。可检查渠道状态，或在同一搜索框换用短标题、副标题、番号或条目链接。'}${hasPartialFailure ? ' 部分查询未完成，详见渠道状态。' : ''}`;
-      if (importReview && mode === 'auto' && data.titleSource === 'source-post') {
-        results.append(el('p', 'help import-metadata-title-source', '检索标题来源：资源帖公开标题'));
+      status.textContent = all.length ? `找到 ${count(all.length)} 条候选；请核对本地游戏是否为同一作品。${hasPartialFailure ? '部分查询未完成，详见渠道状态。' : ''}`
+        : `${importFailure || '未取得候选。可检查渠道状态，或在同一搜索框换用短标题、副标题、番号、条目链接或资源帖链接。'}${hasPartialFailure ? ' 部分查询未完成，详见渠道状态。' : ''}`;
+      if (!all.length && mode === 'auto' && queried.length) {
+        // Zero candidates counts as a failed automatic attempt: hand the exact words to the
+        // single manual input so the user can edit and retry there.
+        lastPlanned = queried.map((value) => String(value));
+        query.value = lastPlanned.slice(0, 3).join('\n');
+        status.textContent += ' 查询词已填入输入框，可修改后重搜。';
       }
+      if (data.titleSource === 'chinese-fallback') {
+        results.append(el('p', 'help metadata-query-terms', '检索标题来源：中文名兜底（未找到可用日文名或程序内标题）。'));
+      } else if (data.titleSource === 'db-jp') {
+        results.append(el('p', 'help metadata-query-terms', '检索标题来源：已应用的日文名。'));
+      } else if (data.titleSource === 'source-post') {
+        results.append(el('p', 'help import-metadata-title-source', `检索标题来源：资源帖公开标题${data.chineseFallback === true ? '（中文兜底）' : ''}。`));
+      } else if (data.chineseFallback === true) {
+        results.append(el('p', 'help metadata-query-terms', '检索标题来源：程序内非日文标题（中文兜底）。'));
+      }
+      if (data.post) results.append(releaseMetadataPostSummary(data.post));
       if (queried.length) results.append(el('p', 'help metadata-query-terms', `实际检索词：${queried.join(' / ')}`));
+      if (mode === 'auto') {
+        // Keep the exact outbound words only for pre-filling the single manual search box on
+        // failure; there is no second editable “plan” UI.
+        const planned = asList(data.plannedTerms).length ? asList(data.plannedTerms) : queried;
+        if (planned.length) lastPlanned = planned.map((value) => String(value));
+      }
       if (sources.length) {
         const list = el('ul', 'release-metadata-labels');
         list.setAttribute('aria-label', '搜索渠道状态');
@@ -2874,10 +3476,47 @@ function renderReleaseMetadataSearch(item) {
         }
         results.append(list);
       }
-      const callbacks = { importReview, hasChinese: candidates.some(nativeChinese), searchLinked: (link) => runSearch('manual', link) };
-      for (const candidate of candidates) results.append(releaseMetadataCard(item, candidate, data.selection, data.metadataLocked || data.descriptionLocked, callbacks));
+      const callbacks = { importReview, hasChinese: all.some(nativeChinese), searchLinked: (link) => runSearch('manual', link) };
+      const card = (candidate) => releaseMetadataCard(item, candidate, data.selection, data.metadataLocked || data.descriptionLocked, callbacks);
+      const verifiedExternal = candidates.filter((candidate) => candidate.verified === true);
+      const clueExternal = candidates.filter((candidate) => candidate.verified !== true);
+      if (postCandidates.length) {
+        results.append(el('h4', 'release-metadata-group', '资源帖候选（未核验）'));
+        results.append(el('p', 'help', '来自资源帖公开信息，不能当作已核验资料；需要你勾选字段并确认后才会写入，也不会绑定番号。'));
+        for (const candidate of postCandidates) results.append(card(candidate));
+      }
+      if (verifiedExternal.length) {
+        if (postCandidates.length) results.append(el('h4', 'release-metadata-group', '外部来源候选'));
+        for (const candidate of verifiedExternal) results.append(card(candidate));
+      }
+      if (clueExternal.length) {
+        if (standalone) {
+          // Unverified clues are read-only; keep them folded so the panel stays readable.
+          const folded = el('details', 'release-metadata-clues');
+          folded.append(el('summary', '', `未核验线索（${clueExternal.length} 条，仅供查看）`));
+          for (const candidate of clueExternal) folded.append(card(candidate));
+          results.append(folded);
+        } else {
+          if (postCandidates.length && !verifiedExternal.length) results.append(el('h4', 'release-metadata-group', '外部来源候选'));
+          for (const candidate of clueExternal) results.append(card(candidate));
+        }
+      }
+        requestAnimationFrame(() => fitCandidateCovers(results));
     } catch (error) {
-      if (active()) status.textContent = `搜索失败：${error.message}${mode === 'auto' ? ' 可改用手动联网搜索。' : ''}`;
+      if (active()) {
+        const postUrl = terms.find((term) => /^https:\/\/[\w.-]+\/\d{4,12}\/?$/u.test(term));
+        const hint = postUrl && /资源帖/u.test(error.message) ? ' 可以直接用标题、短标题或番号再搜一次。' : '';
+        status.textContent = `搜索失败：${error.message}${hint}${mode === 'auto' ? ' 可改用手动联网搜索。' : ''}`;
+        if (mode === 'auto') {
+          const planned = asList(error.body?.plannedTerms).length ? asList(error.body.plannedTerms)
+            : (lastPlanned.length ? lastPlanned : metadataLocalTerms(item));
+          if (planned.length) {
+            lastPlanned = planned.map((value) => String(value));
+            query.value = lastPlanned.slice(0, 3).join('\n');
+            status.textContent += ' 查询词已填入输入框，可修改后重搜。';
+          }
+        }
+      }
     } finally {
       query.readOnly = false;
       search.disabled = false;
@@ -2885,7 +3524,7 @@ function renderReleaseMetadataSearch(item) {
     }
   };
   const automate = modern ? makeButton(importReview ? '刷新自动匹配结果' : '自动匹配信息', 'button primary compact', () => runSearch('auto')) : null;
-  if (automate) automate.id = 'release-metadata-auto';
+  if (automate) automate.id = standalone ? `${idPrefix}-auto` : 'release-metadata-auto';
   const search = makeButton(modern ? '手动联网搜索' : '联网搜索', `button ${modern ? 'secondary' : 'primary'} compact`, () => runSearch('manual'));
   const retry = makeButton('重试自动匹配', 'button secondary compact metadata-write-action', async () => {
     stopPolling();
@@ -2899,16 +3538,298 @@ function renderReleaseMetadataSearch(item) {
   });
   const actions = el('div', 'release-metadata-actions');
   if (automate) actions.append(automate);
-  const queryField = field('手动输入作品标题、番号或来源链接', query);
+  const queryField = field('手动输入作品标题、番号、来源链接或资源帖链接', query);
   const manual = importReview ? el('details', 'import-review-manual') : null;
   if (manual) {
     actions.append(retry, makeButton('跳过本次审核…', 'button secondary compact metadata-write-action', () => confirmDismissImportReview(item.id, releaseName(item))));
     manual.append(el('summary', '', '手动联网搜索'), queryField, search);
-    holder.replaceChildren(help, actions, manual, status, results);
+    holder.replaceChildren(help, manual, actions, status, results);
   } else {
     actions.append(search);
     holder.replaceChildren(help, queryField, actions, status, results);
   }
+}
+
+// ---------- 查找全CG存档：四站候选、临时区下载、确认后放入游戏目录 ----------
+const SAVEDATA_SOURCE_LABEL = new Map([
+  ['doujin', 'doujin-savedata'], ['sakuriahe', 'sakuriahe'], ['sagaoz', 'sagaoz'], ['seiya', 'seiya-saiga'],
+]);
+let savedataEdit = null;
+let releaseEditDetailNameButton = null;
+
+function savedataQueryTerms(item) {
+  const rj = String(item?.rj ?? '').toUpperCase().match(/^RJ\d{6,8}$/u)?.[0] ?? '';
+  // The archive search follows the applied metadata: RJ first, then Japanese name/aliases,
+  // Chinese names only as a fallback.
+  const values = [display(item?.titleJp, ''), display(item?.alias, ''), display(item?.titleCnRaw, ''),
+    display(item?.titleCn, ''), display(releaseName(item ?? {}), '')]
+    .map((value) => String(value).replace(/[\r\n\u2028\u2029]+/gu, ' ').trim())
+    .filter((value) => value.length >= 2);
+  const terms = [];
+  if (rj) terms.push(rj);
+  for (const value of values) if (!terms.includes(value)) terms.push(value);
+  return terms.slice(0, 4);
+}
+
+function savedataPanelActive(holder, query) {
+  if (!holder.contains(query)) return false;
+  const dialog = holder.closest('dialog[open]');
+  return Boolean(dialog);
+}
+
+function savedataSourceBadge(source, label) {
+  return el('li', '', SAVEDATA_SOURCE_LABEL.get(source) ?? label ?? source);
+}
+
+function renderSavedataCandidate(candidate, { workId, releaseId, onStatus, onApplied }) {
+  const card = el('article', 'dlsite-result savedata-result');
+  card.dataset.savedataSource = String(candidate.source ?? '');
+  const labels = el('ul', 'release-metadata-labels');
+  labels.append(savedataSourceBadge(candidate.source, candidate.sourceLabel));
+  if (candidate.matched === 'rj') labels.append(el('li', '', '命中 RJ'));
+  else if (candidate.matched === 'title') labels.append(el('li', '', '命中标题'));
+  const body = el('div', 'dlsite-result-body');
+  const cardTitle = display(candidate.title, '（未命名候选）');
+  const top = el('div', 'candidate-top');
+  top.append(labels);
+  body.append(top, el('h4', '', cardTitle));
+  let cover = null;
+  if (candidate.previewImage) {
+    cover = el('div', 'dlsite-result-cover savedata-preview');
+    const image = el('img');
+    image.loading = 'lazy';
+    image.alt = '';
+    image.src = `/api/savedata/image?${new URLSearchParams({ url: candidate.previewImage })}`;
+    image.addEventListener('error', () => { cover.remove(); }, { once: true });
+    cover.append(image);
+    card.append(cover);
+    makeImageZoomable(cover, () => openImageLightbox(image.currentSrc || image.src, {
+      title: cardTitle, subtitle: [candidate.sourceLabel, candidate.source].filter(Boolean).join(' · '), details: '存档来源预览图',
+    }));
+  } else card.classList.add('no-cover');
+  if (candidate.permalink) {
+    const link = el('a', 'dlsite-result-link', '查看来源页');
+    link.href = candidate.permalink;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    top.append(link);
+  }
+  const saves = asList(candidate.saves);
+  const downloads = asList(candidate.downloads);
+  const saveList = saves.length ? el('div', 'savedata-saves') : null;
+  if (saveList) {
+    for (const save of saves.slice(0, 8)) {
+      const row = el('div', 'savedata-save-row');
+      if (save.label) row.append(el('span', 'meta', display(save.label, '')));
+      row.append(applySavedataButton(candidate, save, { workId, releaseId, onStatus, onApplied }));
+      saveList.append(row);
+    }
+  }
+  if (!saves.length) {
+    body.append(el('p', 'help', downloads.length
+      ? '该候选没有可直接下载的存档直链；已找到网盘页面，请在浏览器中打开后下载。'
+      : '该候选没有公开的存档直链，可打开来源页人工查看。'));
+  }
+  // Save rows sit on their own full-width row so the card never leaves a blank left column.
+  card.append(body);
+  if (saveList) card.append(saveList);
+  if (downloads.length) {
+    const linkBox = el('div', 'savedata-saves savedata-downloads');
+    linkBox.append(el('p', 'meta', '网盘下载页（需要浏览器/网盘客户端）'));
+    for (const link of downloads.slice(0, 8)) {
+      const row = el('div', 'savedata-save-row');
+      const site = display(link.site, display(link.host, '网盘'));
+      if (link.label) row.append(el('span', 'meta', display(link.label, '')));
+      const anchor = el('a', 'button secondary compact', `打开 ${site} 页面`);
+      anchor.href = link.url;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.title = link.url;
+      row.append(anchor);
+      linkBox.append(row);
+    }
+    card.append(linkBox);
+  }
+  return card;
+}
+
+// One click applies: the archive is downloaded into a staging area, checked, then copied to
+// "<game dir>/全CG存档". An existing folder requires one explicit overwrite confirmation.
+function applySavedataButton(candidate, save, { workId, releaseId, onStatus, onApplied }) {
+  const label = SAVEDATA_SOURCE_LABEL.get(candidate.source) ?? candidate.source;
+  let staged = null;
+  const button = makeButton('应用此存档', 'button primary compact', async () => {
+    button.disabled = true;
+    try {
+      if (!staged) {
+        onStatus('working', `正在从 ${label} 下载并校验存档…`);
+        staged = await request('/api/savedata/stage', { workId, releaseId, url: save.url });
+        const files = asList(staged.files);
+        if (staged.hasExisting) {
+          const existing = asList(staged.existingFiles).map((file) => display(file.name, '')).filter(Boolean);
+          button.textContent = '确认覆盖并应用';
+          onStatus('warning', `游戏目录已有「全CG存档」${existing.length ? `（${existing.slice(0, 5).join('、')}${existing.length > 5 ? '…' : ''}）` : ''}；再点一次会先备份旧目录，再覆盖为本次存档。`);
+          return;
+        }
+        onStatus('working', `已下载并校验 ${count(files.length)} 个文件（${formatBytes(staged.totalBytes ?? 0)}），正在应用到游戏目录…`);
+      } else {
+        onStatus('working', '正在备份旧存档并应用到游戏目录…');
+      }
+      const data = await request('/api/savedata/install', { workId, releaseId, stagedId: staged.stagedId,
+        confirm: true, overwrite: Boolean(staged.hasExisting) });
+      onStatus('success', `已应用 ${count(data.files?.length ?? 0)} 个文件到游戏目录${data.backupDir ? '（旧存档已备份）' : ''}。`);
+      button.textContent = '已应用';
+      staged = null;
+      if (onApplied) await onApplied();
+    } catch (error) {
+      staged = null;
+      button.textContent = '应用此存档';
+      onStatus('error', `应用失败：${error.message}（来源：${label}）`);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  button.dataset.savedataUrl = save.url;
+  button.classList.add('savedata-apply');
+  return button;
+}
+
+function renderSavedataPanel(holder, item, { standalone = false } = {}) {
+  const idPrefix = standalone ? 'work-display-name-savedata' : 'release-savedata';
+  holder.replaceChildren();
+  holder.classList.add('lookup-panel', 'lookup-savedata');
+  if (model.state?.capabilities?.savedataSearch !== true) {
+    holder.append(el('p', 'help', '当前本地服务不支持查找全CG存档；请更新并重启服务后再试。'));
+    return;
+  }
+  const workId = item?.workId;
+  const releaseId = item?.id;
+  const terms = savedataQueryTerms(item);
+  const missing = !display(item?.titleJp, '').trim() || !display(item?.rj, '').trim();
+  const appliedTitle = display(item?.titleJp, '').trim();
+  const appliedRj = display(item?.rj, '').trim();
+  const basis = appliedRj ? 'RJ 番号（已应用资料）' : appliedTitle ? '日文名（已应用资料）' : terms.length ? '中文名 / 显示名兜底' : '手动输入';
+  const help = el('p', 'help', '用已应用的游戏资料作为查询依据：优先 RJ，其次日文名/别名；确认「应用此存档」后会先下载校验，再写入游戏目录的「全CG存档」。');
+  help.id = `${idPrefix}-help`;
+  const basisLine = el('p', 'help lookup-basis', `查询依据：${basis}`);
+  const query = el('textarea');
+  query.id = `${idPrefix}-query`;
+  query.rows = 2;
+  query.maxLength = 200;
+  query.placeholder = '日文名、短标题、RJ 或存档直链';
+  query.setAttribute('aria-describedby', help.id);
+  // The archive tool takes one keyword; start from the applied metadata order (RJ first).
+  query.value = terms[0] ?? '';
+  const notice = el('p', 'help savedata-notice');
+  notice.id = `${idPrefix}-notice`;
+  const hints = [];
+  if (missing) hints.push('资料尚未完整（缺少日文名或 RJ），可先应用上方游戏资料，或直接修改查询词手动搜索。');
+  if (terms.length > 1) hints.push(`可用关键词：${terms.join(' / ')}`);
+  notice.textContent = hints.join(' ');
+  const status = el('p', 'form-feedback savedata-status');
+  status.id = `${idPrefix}-status`;
+  status.setAttribute('role', 'status');
+  status.hidden = true;
+  const setStatus = (kind, message) => {
+    status.hidden = !message;
+    status.className = `form-feedback savedata-status ${kind === 'error' ? 'error' : kind === 'success' ? 'success' : ''}`.trim();
+    status.textContent = message;
+  };
+  const results = el('div', 'dlsite-results savedata-results');
+  const stagedHolder = el('div', 'savedata-staged-holder');
+  stagedHolder.hidden = true;
+  const search = makeButton('手动联网搜索', 'button primary compact', () => { void runSearch(); });
+  search.id = `${idPrefix}-search`;
+  const autoFill = makeButton('用当前资料搜索', 'button secondary compact', () => {
+    query.value = savedataQueryTerms(item)[0] ?? '';
+    query.focus();
+    void runSearch();
+  });
+  autoFill.id = `${idPrefix}-autofill`;
+  const runSearch = async () => {
+    // Accept multi-line input but send a single keyword string (the tool takes one keyword).
+    const text = query.value.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).join(' ').trim();
+    setStatus('', '');
+    if (!text) { setStatus('error', '请输入日文名、中文名、短标题、RJ 或存档直链。'); query.focus(); return; }
+    if (text.length > 200) { setStatus('error', '查询词最多 200 字符。'); return; }
+    if (!savedataPanelActive(holder, query)) return;
+    search.disabled = true;
+    autoFill.disabled = true;
+    setStatus('working', '正在检索四个存档站（首次可能较慢）…');
+    results.replaceChildren();
+    stagedHolder.hidden = true;
+    let completed = false;
+    const slowTimer = setTimeout(() => {
+      if (savedataPanelActive(holder, query)) setStatus('working', '仍在检索，部分存档站较慢，请稍候…');
+    }, 20000);
+    try {
+      const rj = text.match(/RJ\d{6,8}/iu)?.[0]?.toUpperCase() ?? (String(item?.rj ?? '').match(/^RJ\d{6,8}$/iu)?.[0] ?? '');
+      const data = await request('/api/savedata/search', { workId, releaseId, query: text, ...(rj ? { rj } : {}) });
+      if (!savedataPanelActive(holder, query)) return;
+      completed = true;
+      const candidates = asList(data.candidates);
+      const errors = asList(data.errors);
+      for (const candidate of candidates) {
+        results.append(renderSavedataCandidate(candidate, {
+          workId, releaseId, onStatus: setStatus,
+          onApplied: async () => { try { await refresh(true); } catch { /* keep panel message */ } },
+        }));
+      }
+      for (const error of errors) results.append(el('p', 'help savedata-error', `${display(error.source, '来源')}：${display(error.message, '不可用')}`));
+      if (!candidates.length) {
+        setStatus('warning', '没有找到候选；可改用日文名主干、去掉版本号的标题，或补上 RJ 后再搜。');
+      } else {
+        setStatus('success', `找到 ${count(candidates.length)} 个候选；请核对来源与标题，确认后再下载到临时区。`);
+      }
+      requestAnimationFrame(() => fitCandidateCovers(results));
+    } catch (error) {
+      if (!savedataPanelActive(holder, query)) return;
+      setStatus('error', `搜索失败：${error.message}`);
+    } finally {
+      clearTimeout(slowTimer);
+      search.disabled = false;
+      autoFill.disabled = false;
+      if (!completed && !savedataPanelActive(holder, query)) query.readOnly = false;
+    }
+  };
+  const actions = el('div', 'release-metadata-actions');
+  actions.append(autoFill, search);
+  holder.append(help, basisLine, notice, field('查询词（可修改后重搜）', query), actions, status, results, stagedHolder);
+  // Show whether the game directory already has a full-save folder.
+  void request(`/api/savedata/status?workId=${encodeURIComponent(workId)}&releaseId=${encodeURIComponent(releaseId)}`)
+    .then((data) => {
+      if (!savedataPanelActive(holder, query)) return;
+      const files = asList(data.existingFiles);
+      if (!data.hasExisting) return;
+      stagedHolder.hidden = false;
+      stagedHolder.replaceChildren(el('p', 'help',
+        `游戏目录已有「全CG存档」：${files.length ? files.slice(0, 6).map((file) => display(file.name, '')).join('、') : '（空目录）'}${files.length > 6 ? '…' : ''}。重新下载后需确认覆盖。`));
+    })
+    .catch(() => {});
+}
+
+function openSavedataDialog({ workId, releaseId }) {
+  const dialog = byId('savedata-dialog');
+  const body = byId('savedata-body');
+  const item = (model.state.releases ?? []).find((release) => release.id === Number(releaseId))
+    ?? (model.state.releases ?? []).find((release) => release.workId === Number(workId));
+  if (!item) return;
+  savedataEdit = { workId: item.workId, releaseId: item.id };
+  byId('savedata-title').textContent = `查找全CG存档：${releaseName(item)}`;
+  renderSavedataPanel(body, item, { standalone: false });
+  if (!dialog.open) dialog.showModal();
+}
+
+function savedataEntryButton(item, className) {
+  if (model.state?.capabilities?.savedataSearch !== true) return null;
+  const button = makeButton('查找全CG存档', `button secondary compact ${className ?? ''}`.trim(),
+    () => openSavedataDialog({ workId: item.workId, releaseId: item.id }));
+  button.classList.add('savedata-entry');
+  return button;
+}
+
+function renderReleaseMetadataSearch(item) {
+  renderMetadataSearchPanel(byId('release-metadata-search'), item);
 }
 
 // ---------- 已入库详情：封面 / 区域 / 存档仓库 / 危险操作 ----------
@@ -2928,7 +3849,6 @@ function renderReleaseExtras(item) {
     model.saveRestorePlan = null;
   }
   holder.replaceChildren(
-    releaseCoverBlock(item),
     releaseLocaleBlock(item),
     releaseSaveVaultBlock(item),
     releaseDangerBlock(item)
@@ -3751,9 +4671,16 @@ function renderReleaseDetails({ keepMetadata = false } = {}) {
   const item = model.releaseDetailItems.find((candidate) => String(candidate.id) === byId('release-version').value);
   if (!item) return;
   const dialog = byId('release-dialog');
-  const drawer = dialog.classList.contains('is-drawer');
   const importReview = dialog.classList.contains('is-import-review');
-  byId('release-title').textContent = drawer ? display(item.titleJp, releaseName(item)) : releaseName(item);
+  const title = byId('release-title');
+  if (importReview) {
+    delete title.dataset.workNameDetailId;
+    delete title.dataset.workNameCoverId;
+    workNameBindings.delete(title);
+    title.textContent = dialog.classList.contains('is-drawer') ? display(item.titleJp, releaseName(item)) : releaseName(item);
+  } else bindWorkName(title, item, 'detail');
+  if (!releaseEditDetailNameButton) releaseEditDetailNameButton = byId('release-edit-detail-name');
+  releaseEditDetailNameButton.hidden = importReview || !supportsWorkDisplayNames();
   const context = byId('release-review-context');
   context.hidden = !importReview;
   if (importReview) {
@@ -3801,11 +4728,16 @@ function renderReleaseDetails({ keepMetadata = false } = {}) {
   renderReleaseEdit(item);
   renderReleaseGrouping(item);
   renderReleaseInfo(item);
+  byId('release-cover-management').replaceChildren(releaseCoverBlock(item));
   if (!keepMetadata) renderReleaseMetadataSearch(item);
   renderReleaseExtras(item);
   const actions = byId('release-detail-actions');
   actions.replaceChildren(releaseActions(item, false));
   actions.append(releaseFavoriteButton(item));
+  // Keep the rename entry next to the other actions instead of under the title.
+  if (releaseEditDetailNameButton) actions.append(releaseEditDetailNameButton);
+  const savedataAction = savedataEntryButton(item, 'release-savedata');
+  if (savedataAction) actions.append(savedataAction);
   if (model.state.capabilities?.launchRelease && supportsLaunchMethods(item)) {
     const editMethod = makeButton('启动方式设置', 'button secondary compact desktop-action', () => {
       if (canWrite()) openLaunchMethod(item, { edit: true });
@@ -3890,8 +4822,6 @@ function renderLibraryFilters() {
   const engines = [...new Set(items.map((item) => item.engine ?? 'unknown'))];
   engines.sort((a, b) => collator.compare(engineName(a), engineName(b)));
   selectValues(engineFilter, [['', '全部引擎'], ...engines.map((engine) => [engine, engineName(engine)])], engineFilter.value, '');
-  const tagOptions = byId('batch-tag-options');
-  if (tagOptions) tagOptions.replaceChildren(...tags.map((tag) => makeOption(tag.label, tag.label)));
   renderTranslationChips();
 }
 
@@ -3946,6 +4876,9 @@ const LIBRARY_SORTS = new Map([
   ['lastPlayed', (a, b) => (b.lastPlayedAt ? 1 : 0) - (a.lastPlayedAt ? 1 : 0) ||
     String(b.lastPlayedAt ?? '').localeCompare(String(a.lastPlayedAt ?? '')) ||
     collator.compare(releaseName(a), releaseName(b)) || a.id - b.id],
+  ['firstPlayed', (a, b) => (b.firstPlayedAt ? 1 : 0) - (a.firstPlayedAt ? 1 : 0) ||
+    String(b.firstPlayedAt ?? '').localeCompare(String(a.firstPlayedAt ?? '')) ||
+    collator.compare(releaseName(a), releaseName(b)) || a.id - b.id],
   ['seconds', (a, b) => (Number(b.totalSeconds) || 0) - (Number(a.totalSeconds) || 0) ||
     collator.compare(releaseName(a), releaseName(b)) || a.id - b.id],
   ['launchCount', (a, b) => (Number(b.playCount) || 0) - (Number(a.playCount) || 0) ||
@@ -3987,11 +4920,14 @@ function libraryWorkCard(versions, workCounts, words) {
   const item = versions[0];
   const card = el('article', 'library-work');
   card.dataset.workId = String(item.workId);
-  const title = el('h3');
-  appendHighlight(title, releaseName(item), words);
-  card.append(coverThumb(item.workId), title, el('p', 'meta', [item.rj, item.circle].filter(Boolean).join(' · ')),
-    el('p', 'meta', `匹配 ${count(versions.length)} / ${count(workCounts.get(item.workId))} 个版本`));
-  appendSearchHits(card, versions.flatMap((version) => model.libraryHits.get(version.id)), words);
+  const title = bindWorkName(el('h3'), item, 'cover', words);
+  card.append(coverThumb(item.workId), title);
+  const metaText = [item.rj, item.circle].filter(Boolean).join(' · ');
+  const metaRow = el('div', 'library-work-meta');
+  if (metaText) metaRow.append(el('p', 'meta', metaText));
+  appendWorkNameButton(metaRow, item, 'cover');
+  card.append(metaRow, el('p', 'meta', `匹配 ${count(versions.length)} / ${count(workCounts.get(item.workId))} 个版本`));
+  appendBrowseHits(card, versions, words);
   card.append(makeButton('查看作品详情', 'button secondary compact', () => showReleaseDetails(versions)));
   return card;
 }
@@ -4003,14 +4939,14 @@ function libraryCoverCard(versions, workCounts, options, words) {
   card.dataset.workId = String(item.workId);
   card.tabIndex = -1;
   card.setAttribute('role', 'group');
-  card.setAttribute('aria-label', `作品：${coverName(item)}`);
+  bindWorkName(card, item, 'cover', [], (name) => card.setAttribute('aria-label', `作品：${name}`));
   const open = () => showReleaseDetails(versions, { drawer: true });
   card.addEventListener('click', (event) => {
     if (event.target instanceof Element && event.target.closest('a, button')) return;
     open();
   });
   const openButton = makeButton('版本详情', 'button secondary compact cover-open-details', open);
-  openButton.setAttribute('aria-label', `打开作品详情：${coverName(item)}`);
+  bindWorkName(openButton, item, 'cover', [], (name) => openButton.setAttribute('aria-label', `打开作品详情：${name}`));
   openButton.dataset.favoriteFocus = 'library-open:' + item.workId;
   const frame = el('div', 'cover-frame');
   const thumb = coverThumb(item.workId);
@@ -4021,7 +4957,7 @@ function libraryCoverCard(versions, workCounts, options, words) {
     openCoverLightbox(item, versions, options);
   });
   const hover = el('span', 'cover-hover');
-  hover.append(el('span', 'cover-hover-title', coverName(item)));
+  hover.append(bindWorkName(el('span', 'cover-hover-title'), item, 'cover'));
   const hoverMeta = [item.circle, options.get(item.tsId)?.label ?? (item.tsId == null ? '未标注' : '未知状态')].filter(Boolean).join(' · ');
   if (hoverMeta) hover.append(el('span', 'cover-hover-meta', hoverMeta));
   frame.append(thumb, hover, favoriteToggle(item, { iconOnly: true, key: 'library-star:' + item.workId }));
@@ -4032,17 +4968,21 @@ function libraryCoverCard(versions, workCounts, options, words) {
     }));
   }
   card.append(frame);
-  const title = el('h3');
-  appendHighlight(title, coverName(item), words);
-  card.append(title);
-  if (item.titleJp && item.titleJp !== title.textContent) card.append(el('p', 'cover-meta cover-title-jp', item.titleJp));
+  const heading = el('div', 'cover-heading');
+  heading.append(bindWorkName(el('h3'), item, 'cover', words));
+  appendWorkNameButton(heading, item, 'cover');
+  card.append(heading);
+  if (item.titleJp) {
+    const subtitle = el('p', 'cover-meta cover-title-jp', item.titleJp);
+    card.append(bindWorkName(subtitle, item, 'cover', [], (name) => { subtitle.hidden = item.titleJp === name; }));
+  }
   const metaText = [item.rj, item.circle].filter(Boolean).join(' · ');
   if (metaText) card.append(el('p', 'cover-meta', metaText));
   const badge = el('p', 'cover-meta cover-status');
   badge.append(el('span', 'badge', options.get(item.tsId)?.label ?? (item.tsId == null ? '未标注' : '未知状态')),
     el('span', 'cover-version-count', `共 ${count(workCounts.get(item.workId))} 个版本`));
   card.append(badge, openButton);
-  appendSearchHits(card, versions.flatMap((version) => model.libraryHits.get(version.id)), words);
+  appendBrowseHits(card, versions, words);
   return card;
 }
 
@@ -4063,6 +5003,62 @@ function openCoverLightbox(item, versions, options, series) {
   image.alt = `${title} 封面`;
   image.src = coverUrl(item.workId);
   dialog.showModal();
+}
+
+// Generic image lightbox for candidate previews (metadata covers / savedata screenshots).
+function openImageLightbox(src, { title = '', subtitle = '', details = '' } = {}) {
+  if (!src) return;
+  const dialog = byId('cover-lightbox');
+  byId('cover-lightbox-title').textContent = title;
+  byId('cover-lightbox-subtitle').textContent = subtitle;
+  byId('cover-lightbox-details').textContent = details;
+  const image = byId('cover-lightbox-image');
+  image.alt = title || '预览图';
+  image.src = src;
+  dialog.showModal();
+}
+
+function makeImageZoomable(node, open) {
+  if (!node) return;
+  node.classList.add('image-zoomable');
+  node.tabIndex = 0;
+  node.setAttribute('role', 'button');
+  node.setAttribute('aria-label', '查看大图');
+  node.addEventListener('click', (event) => { event.preventDefault(); open(); });
+  node.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    open();
+  });
+}
+
+// Preview height follows the text block: full image visible (no crop), width adapts to the aspect ratio.
+function fitCandidateCovers(holder) {
+  if (!holder) return;
+  for (const card of holder.querySelectorAll('.release-metadata-card, .savedata-result')) {
+    const cover = card.querySelector(':scope > .dlsite-result-cover');
+    const body = card.querySelector(':scope > .dlsite-result-body');
+    if (!cover || !body) continue;
+    cover.style.removeProperty('block-size');
+    cover.style.removeProperty('inline-size');
+    const image = cover.querySelector('img');
+    if (image) {
+      image.style.removeProperty('block-size');
+      image.style.removeProperty('inline-size');
+    }
+    const height = Math.min(260, Math.round(body.getBoundingClientRect().height));
+    if (height < 60) continue;
+    cover.style.blockSize = `${height}px`;
+    if (image && !image.complete) {
+      image.addEventListener('load', () => fitCandidateCovers(holder), { once: true });
+    }
+    const ratio = image?.naturalWidth && image?.naturalHeight ? image.naturalWidth / image.naturalHeight : 0.72;
+    cover.style.inlineSize = `${Math.round(Math.min(320, height * ratio))}px`;
+    if (image) {
+      image.style.blockSize = '100%';
+      image.style.inlineSize = '100%';
+    }
+  }
 }
 
 const LIBRARY_VIEW_LABELS = { details: '详情', coverwall: '网格', versions: '列表', works: '作品卡片' };
@@ -4201,6 +5197,16 @@ async function selectDraftCandidate(draft, source, candidate) {
   } finally { setBusy(false); }
 }
 
+function scopeBatchSelector(selector, scope) {
+  const text = selector.trim();
+  if (!text) return text;
+  if (text === ':root' || text === 'html' || text === 'body') return scope;
+  if (text.startsWith('body.')) return scope + text.slice(4);
+  if (text.startsWith('html.')) return scope + text.slice(5);
+  if (text.startsWith('.batch-live-mode')) return scope + text;
+  return `${scope} ${text}`;
+}
+
 async function loadDuplicates() {
   if (model.duplicatesLoading) return model.duplicatesLoading;
   const refreshButton = byId('dup-refresh');
@@ -4273,7 +5279,7 @@ function renderDuplicates() {
   const data = model.duplicates;
   byId('dup-count').textContent = `${count(data.groups.length)} 组 / ${count(data.totalWorks)} 作品`;
   byId('dup-empty').hidden = data.groups.length !== 0;
-  byId('dup-list').replaceChildren(...data.groups.map((group, index) => {
+  const cards = data.groups.map((group, index) => {
     const card = el('article', 'dup-card');
     const head = el('div', 'dup-head');
     head.append(el('strong', '', `第 ${index + 1} 组 · ${duplicateReason(group.reason)}`));
@@ -4304,8 +5310,59 @@ function renderDuplicates() {
         card.append(choose);
       }
     }
+    if (model.state?.capabilities?.duplicateIgnore === true && group.groupId) {
+      const ignore = makeButton('确认并非重复', 'button secondary compact disk-action dup-ignore', () => confirmIgnoreDuplicate(group));
+      card.append(ignore);
+    }
     return card;
-  }));
+  });
+  byId('dup-list').replaceChildren(...cards);
+  if (asList(data.ignoredGroups).length) byId('dup-list').append(ignoredDuplicateBlock(data.ignoredGroups));
+}
+
+function confirmIgnoreDuplicate(group) {
+  const names = asList(group.works).map((work) => work.displayName).filter(Boolean);
+  openDecision({
+    title: '确认这组不是重复？',
+    text: `将把 ${names.length ? `「${names.join('」「')}」` : '这一组'} 记录为“并非重复”。\n\n只记录判断，不会合并、删除或移动任何作品、版本、文件；之后重复检测不再提示这一组。可在列表底部“已确认并非重复”里恢复。`,
+    label: '确认并非重复',
+    onConfirm: async () => {
+      const data = await request('/api/duplicates/ignore', {
+        groupId: group.groupId, workIds: group.workIds, title: names[0] ?? '', reason: group.reason, confirm: true,
+      });
+      showNotice('success', '已记录：这组并非重复。');
+      await loadDuplicates();
+      return data;
+    },
+  });
+}
+
+function ignoredDuplicateBlock(entries) {
+  const block = el('details', 'dup-ignored');
+  block.append(el('summary', '', `已确认并非重复（${count(entries.length)} 组）`));
+  for (const entry of entries) {
+    const row = el('div', 'dup-ignored-row');
+    const title = display(entry.title, '未命名作品');
+    row.append(el('span', '', title), el('span', 'meta', entry.createdAt ? `确认于 ${entry.createdAt}` : ''));
+    const restore = makeButton('恢复提示', 'button secondary compact disk-action dup-restore', () => confirmRestoreIgnoredDuplicate(entry));
+    row.append(restore);
+    block.append(row);
+  }
+  return block;
+}
+
+function confirmRestoreIgnoredDuplicate(entry) {
+  openDecision({
+    title: '恢复这组的重复提示？',
+    text: `将让“${display(entry.title, '这组作品')}”重新出现在重复检测列表里。不会改动任何作品或版本。`,
+    label: '恢复提示',
+    onConfirm: async () => {
+      const data = await request('/api/duplicates/restore', { id: entry.id });
+      showNotice('success', '已恢复这组的重复提示。');
+      await loadDuplicates();
+      return data;
+    },
+  });
 }
 
 const DUP_KEEP_EXCLUSION = new Map([
@@ -4513,7 +5570,7 @@ function renderImportForm() {
   const type = byId('import-type');
   selectValues(type, CONTENT_TYPE_OPTIONS.filter(([value]) => value), type.value || 'OTHER', 'OTHER');
   const works = new Map();
-  for (const item of asList(model.state.releases)) if (!works.has(item.workId)) works.set(item.workId, item);
+  for (const item of asList(model.state?.releases)) if (!works.has(item.workId)) works.set(item.workId, item);
   model.exportWorks = [...works.values()];
   renderExportOptions();
   renderImportFolders();
@@ -4526,163 +5583,747 @@ const IMPORT_METADATA_LABEL = new Map([
   ['no-match', '未找到候选'], ['no-title', '没有可信标题'], ['error', '查询未完成'], ['stale', '版本有变更'], ['deferred', '等待发起批量查询'],
 ]);
 
-function openLinkedImportMetadata() {
-  const url = new URL(location.href);
-  const value = url.searchParams.get('importMetadataReleaseId');
-  if (value === null) return;
-  url.searchParams.delete('importMetadataReleaseId');
-  history.replaceState(history.state, '', url);
-  if (!/^[1-9]\d*$/u.test(value) || !Number.isSafeInteger(Number(value))) return;
-  setView('metadata', false);
-  if (!openImportMetadata(Number(value))) showNotice('error', '该版本已变动或不再可审核。请返回批量资料页刷新。');
-}
-
 function openImportMetadata(releaseId) {
-  if (!model.state?.capabilities?.importMetadata || document.querySelector('dialog[open]')) return false;
-  const release = model.state.releases.find((item) => item.id === releaseId);
+  if (!model.state?.capabilities?.importMetadata || document.querySelector('dialog[open]')) return false;  const release = model.state.releases.find((item) => item.id === releaseId);
   if (!release) return false;
   showReleaseDetails([release], { drawer: true, importReview: true });
   byId('release-metadata-auto')?.click();
   return true;
 }
 
+function openRecentMetadata() {
+  model.centerScope = 'recent';
+  model.centerBucket = '';
+  model.centerRecentFilter = 'batch';
+  model.centerPage = 0;
+  model.centerOffset = 0;
+  model.centerData = null;
+  model.centerSelected.clear();
+  if (model.view !== 'center') setView('center');
+  else void loadCenter();
+  byId('page-heading').focus();
+}
+
 function handleImportedMetadata(ids) {
   if (!model.state?.capabilities?.importMetadata || !ids.length) return;
-  if (model.view === 'metadata') void loadImportMetadataQueue(null);
   if (ids.length === 1 && openImportMetadata(ids[0])) return;
   showNotice('success', `${count(ids.length)} 个新版本已入库，正在自动查找资料。`);
-  const link = makeButton('查看待审核资料', 'button secondary compact', () => {
-    if (model.view !== 'metadata') setView('metadata');
-    else if (model.importQueueBefore !== null) void loadImportMetadataQueue(null);
-    byId('import-metadata-title').focus();
-  });
+  const link = makeButton('审核最近入库资料', 'button secondary compact', () => openRecentMetadata());
   byId('notice').append(' ', link);
 }
 
-function canUseSourcePostTitle() {
-  const capabilities = model.state?.capabilities;
-  return capabilities?.importMetadata === true && capabilities.sourcePostTitle === true;
+// ---------- 资料中心：完成度 + 待处理/可补全/全部记录 ----------
+const CENTER_STATUS_TONE = new Map([['需人工', 'danger'], ['待核对', 'warn'], ['未查找', ''], ['查找中', 'warn'],
+  ['已完成', 'good'], ['已跳过', ''], ['已锁定', 'warn']]);
+const CENTER_BUCKETS = [['', '全部'], ['manual', '需人工'], ['retryable', '可重试'], ['review', '待核对'],
+  ['unqueried', '未查找'], ['locked', '已锁定']];
+
+function centerRelease(row) {
+  const ids = [row.reviewReleaseId, row.latestReleaseId].filter(Boolean);
+  for (const id of ids) {
+    const release = model.state.releases.find((item) => item.id === id);
+    if (release) return release;
+  }
+  return model.state.releases.find((item) => item.workId === row.workId) ?? null;
 }
 
-function sourcePostTitleRetryForm({ releaseId, displayName }) {
-  const details = el('details', 'import-source-post');
-  const form = el('form', 'import-source-post-form');
-  const title = el('input');
-  title.type = 'text';
-  title.name = 'sourcePostTitle';
-  title.maxLength = 500;
-  title.required = true;
-  title.autocomplete = 'off';
-  const hint = el('p', 'help', '只填写原帖公开的游戏标题，不要输入链接、密码、路径或下载说明。');
-  hint.id = `import-source-post-help-${releaseId}`;
-  title.setAttribute('aria-describedby', hint.id);
-  const submit = makeButton('用原帖标题重新排队…', 'button secondary compact metadata-write-action');
-  submit.type = 'submit';
-  const update = () => {
-    submit.dataset.blocked = String(!title.value.trim() || title.value.length > title.maxLength);
-    submit.disabled = !canWrite() || submit.dataset.blocked === 'true';
-  };
-  title.addEventListener('input', update);
-  update();
-  const available = () => details.isConnected && model.view === 'metadata' && canUseSourcePostTitle() && canWrite();
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const sourcePostTitle = title.value.trim();
-    if (!available() || !sourcePostTitle || title.value.length > title.maxLength) return;
-    openDecision({ title: '确认用资源帖公开标题重新排队？', label: '确认重新排队',
-      text: `将为「${displayName || `版本 #${releaseId}`}」用「${sourcePostTitle}」自动查找候选。只提交待审候选，不会应用资料或绑定番号。`,
-      onConfirm: () => {
-        if (!available()) { showNotice('error', '该条目的审核状态已变更，请在列表中重新核对。'); return; }
-        return updateImportReview(releaseId, 'retry', sourcePostTitle);
-      },
+function openCenterWork(row) {
+  if (!model.state) { showNotice('error', '数据仍在加载，请稍后重试。'); return; }
+  const release = centerRelease(row);
+  if (!release) { showNotice('error', '找不到该作品的在库版本，请刷新数据后重试。'); return; }
+  showReleaseDetails([release], { drawer: true });
+  const fold = byId('release-metadata-fold');
+  if (fold) fold.open = true;
+  byId('release-metadata-query')?.focus({ preventScroll: true });
+}
+
+function centerRow(row) {
+  const item = el('article', 'center-row');
+  item.dataset.workId = String(row.workId);
+  const selectable = true;
+  const head = el('div', 'center-row-head');
+  if (selectable) {
+    const check = el('input', 'center-row-check');
+    check.type = 'checkbox';
+    check.checked = model.centerSelected.has(row.workId);
+    check.setAttribute('aria-label', `选择 ${row.name || `作品 #${row.workId}`}`);
+    check.addEventListener('change', () => {
+      if (check.checked) model.centerSelected.set(row.workId, row);
+      else model.centerSelected.delete(row.workId);
+      syncCenterBatch();
     });
-  });
-  form.append(field('原帖公开标题', title), hint, submit);
-  details.append(el('summary', '', '补充原帖公开标题'), form);
-  return details;
+    head.append(check);
+  }
+  head.append(el('span', `badge ${CENTER_STATUS_TONE.get(row.status) ?? ''}`.trim(), row.status));
+  head.append(el('strong', '', row.name || `作品 #${row.workId}`));
+  if (row.releaseCount > 1) head.append(el('span', 'muted', `${count(row.releaseCount)} 个版本`));
+  item.append(head);
+  const meta = el('p', 'center-row-meta');
+  if (row.rj) meta.append(el('span', '', row.rj));
+  if (row.candidateCount) {
+    meta.append(el('span', '', `候选 ${count(row.candidateCount)} 个${row.sources.length ? `（${row.sources.join(' / ')}）` : ''}`));
+  }
+  if (row.missing.length) meta.append(el('span', 'center-missing', `缺：${row.missing.map((key) => (key === 'title' ? '标题' : '封面')).join('、')}`));
+  if (row.tags.includes('maker')) meta.append(el('span', 'center-missing', '缺：制作方（需补全）'));
+  if (row.addedAt) meta.append(el('span', 'muted', `入库 ${row.addedAt}`));
+  item.append(meta);
+  const actions = el('div', 'center-row-actions');
+  if (row.hidden) {
+    actions.append(makeButton('恢复', 'button primary compact', () => restoreCenterRow(row)));
+  } else if (row.postponed) {
+    actions.append(makeButton('恢复处理', 'button primary compact', () => restoreCenterRow(row)));
+    actions.append(makeButton('删除', 'button secondary compact', () => hideCenterRow(row)));
+  } else {
+    if (row.status === '待核对' && row.reviewReleaseId) {
+      actions.append(makeButton('核对候选', 'button primary compact', () => {
+        if (!openImportMetadata(row.reviewReleaseId)) openCenterWork(row);
+      }));
+    } else {
+      actions.append(makeButton(row.status === '已完成' || row.status === '已跳过' ? '查看' : '查找资料',
+        'button secondary compact', () => openCenterWork(row)));
+    }
+    if (row.status === '需人工' && row.canRetry) {
+      actions.append(makeButton('重新查找', 'button secondary compact', () => openCenterWork(row)));
+    }
+    actions.append(makeButton('编辑资料', 'button secondary compact', () => openCenterManual(row)));
+    actions.append(makeButton('暂不处理', 'button secondary compact', () => postponeCenterRow(row)));
+    actions.append(makeButton('删除', 'button secondary compact', () => hideCenterRow(row)));
+  }
+  item.append(actions);
+  return item;
 }
 
-async function loadImportMetadataQueue(before = null) {
-  clearTimeout(model.importQueueTimer);
-  if (model.view !== 'metadata' || !model.state) return;
-  const serial = ++model.importQueueRequest;
-  const feedback = byId('import-metadata-feedback');
-  const supported = model.state.capabilities?.importMetadata === true;
-  byId('import-metadata-refresh').disabled = !supported;
-  if (!supported) {
-    feedback.textContent = '当前服务不支持新游戏资料审核队列。';
-    byId('import-metadata-results').replaceChildren();
-    byId('import-metadata-latest').hidden = byId('import-metadata-more').hidden = true;
-    model.importQueueSignature = null;
+function refreshCenterAfterReview() {
+  model.centerSelected.clear();
+  model.centerData = null;
+  model.centerOffset = 0;
+  if (model.view === 'center') void loadCenter();
+}
+
+function refreshCenterAfterStateChange() {
+  model.centerSelected.clear();
+  model.centerData = null;
+  model.centerOffset = 0;
+  if (model.view === 'center') return loadCenter();
+  return Promise.resolve();
+}
+
+async function setCenterRowState(row, action) {
+  setBusy(true);
+  try {
+    await request('/api/metadata/workbench/state', { workId: row.workId, action, confirm: true });
+    await refreshCenterAfterStateChange();
+    showNotice('success', action === 'postponed' ? '已移到「暂不处理」。'
+      : action === 'hidden' ? '已从游戏资料移到回收站，可在回收站恢复。' : '已恢复处理。');
+  } catch (error) {
+    showNotice('error', error.message);
+  } finally { setBusy(false); }
+}
+
+function postponeCenterRow(row) {
+  return setCenterRowState(row, 'postponed');
+}
+
+function restoreCenterRow(row) {
+  return setCenterRowState(row, 'restore');
+}
+
+function hideCenterRow(row) {
+  openDecision({
+    title: '从游戏资料中删除这个条目？',
+    label: '确认删除',
+    danger: true,
+    text: `只会把「${row.name || `作品 #${row.workId}`}」移出游戏资料并放进回收站，`
+      + '不会删除游戏作品、版本或磁盘文件；之后可在「回收站」恢复。',
+    onConfirm: () => setCenterRowState(row, 'hidden'),
+  });
+}
+
+function centerQueueId(row) {
+  if (row.status === '未查找') return row.latestReleaseId ?? null;
+  if (row.status === '需人工' && row.canRetry) return row.reviewReleaseId ?? null;
+  return null;
+}
+
+function centerReviewable(row) {
+  return Boolean(row.reviewReleaseId)
+    && (row.status === '待核对' || (row.status === '需人工' && Number(row.candidateCount) > 0));
+}
+
+function centerSelectedRows() {
+  const current = new Map(asList(model.centerData?.items).map((row) => [row.workId, row]));
+  return [...model.centerSelected.keys()]
+    .map((workId) => current.get(workId) ?? model.centerSelected.get(workId))
+    .filter(Boolean);
+}
+
+function centerRefreshable(row) {
+  return row.status === '需人工' && Number(row.candidateCount) > 0 && Boolean(row.reviewReleaseId);
+}
+
+function syncCenterBatch() {
+  const bar = byId('center-batch');
+  if (!bar) return;
+  const rows = centerSelectedRows();
+  const closed = ['hidden', 'postponed'].includes(model.centerScope);
+  const selectableTotal = asList(model.centerData?.items).length;
+  byId('center-select-count').textContent = `已选 ${count(rows.length)} 条 / 当前列表 ${count(selectableTotal)} 条`;
+  byId('center-select-all').disabled = selectableTotal === 0;
+  byId('center-select-none').disabled = rows.length === 0;
+  byId('center-select-invert').disabled = selectableTotal === 0;
+  bar.hidden = rows.length === 0;
+  byId('center-batch-count').textContent = rows.length ? `已选 ${count(rows.length)} 个作品` : '';
+  byId('center-batch-lookup').hidden = closed;
+  byId('center-batch-lookup').disabled = closed || !rows.some((row) => centerQueueId(row) || centerRefreshable(row));
+  byId('center-batch-apply').hidden = closed;
+  byId('center-batch-apply').disabled = closed || !rows.some((row) => row.status === '待核对' && row.reviewReleaseId);
+  byId('center-batch-review').hidden = closed;
+  byId('center-batch-review').disabled = closed || !rows.some((row) => centerReviewable(row));
+  const maker = byId('center-batch-maker');
+  maker.hidden = model.centerScope !== 'enrich';
+  maker.disabled = !rows.some((row) => row.latestReleaseId);
+  byId('center-batch-postpone').hidden = closed;
+  byId('center-batch-postpone').disabled = rows.length === 0;
+  byId('center-batch-delete').hidden = model.centerScope === 'hidden';
+  byId('center-batch-delete').disabled = rows.length === 0;
+  byId('center-batch-restore').hidden = !closed;
+  byId('center-batch-restore').disabled = rows.length === 0;
+}
+
+function setCenterPageSelection(mode) {
+  const rows = asList(model.centerData?.items);
+  if (mode === 'all') {
+    for (const row of rows) model.centerSelected.set(row.workId, row);
+  } else if (mode === 'none') {
+    model.centerSelected.clear();
+  } else {
+    for (const row of rows) {
+      if (model.centerSelected.has(row.workId)) model.centerSelected.delete(row.workId);
+      else model.centerSelected.set(row.workId, row);
+    }
+  }
+  renderCenter();
+  syncCenterBatch();
+}
+
+async function batchCenterStateAction(action) {
+  const rows = centerSelectedRows();
+  if (!rows.length) return;
+  const workIds = rows.map((row) => row.workId);
+  const run = async () => {
+    setBusy(true);
+    try {
+      await request('/api/metadata/workbench/state', { workIds, action, confirm: true });
+      model.centerSelected.clear();
+      model.centerData = null;
+      await loadCenter();
+      showNotice('success', action === 'postponed' ? `已把 ${count(workIds.length)} 个条目移到暂不处理。`
+        : action === 'hidden' ? `已把 ${count(workIds.length)} 个条目移到回收站。`
+          : `已恢复 ${count(workIds.length)} 个条目。`);
+    } catch (error) {
+      showNotice('error', error.message);
+    } finally { setBusy(false); }
+  };
+  if (action === 'hidden') {
+    openDecision({
+      title: `删除所选 ${count(workIds.length)} 个条目？`,
+      label: '确认删除',
+      danger: true,
+      text: '只会把这些作品移出游戏资料并放进回收站，不会删除游戏作品、版本或磁盘文件；之后可以在回收站恢复。',
+      onConfirm: run,
+    });
     return;
   }
-  const isCurrent = () => model.importQueueRequest === serial && model.view === 'metadata';
-  const poll = (ms) => { model.importQueueTimer = setTimeout(() => {
-    if (isCurrent()) void loadImportMetadataQueue(before);
-  }, ms); };
-  model.importQueueBefore = before;
-  if (!model.importQueueSignature) feedback.textContent = '正在读取审核列表…';
+  await run();
+}
+
+async function batchLookupSelected() {
+  const rows = centerSelectedRows();
+  const queueIds = [...new Set(rows.filter((row) => row.status === '未查找' && row.latestReleaseId).map((row) => row.latestReleaseId))];
+  const retryRows = rows.filter((row) => row.status === '需人工' && row.canRetry && row.reviewReleaseId);
+  const retryIds = [...new Set(retryRows.map((row) => row.reviewReleaseId))];
+  const refreshIds = [...new Set(rows.filter((row) => centerRefreshable(row)).map((row) => row.reviewReleaseId))];
+  if (!queueIds.length && !retryIds.length && !refreshIds.length) { showNotice('error', '所选作品当前没有可批量查找的版本。'); return; }
+  setBusy(true);
   try {
-    const data = await request(`/api/metadata/imports${before ? `?before=${before}` : ''}`);
-    if (!isCurrent()) return;
-    const items = asList(data.items);
-    const supportsSourcePostTitle = canUseSourcePostTitle();
-    const signature = JSON.stringify([before, data.nextBefore, supportsSourcePostTitle, items]);
-    const text = items.length ? `此页 ${count(items.length)} 个版本等待处理。` : '没有待审核的新游戏资料。';
-    if (feedback.textContent !== text) feedback.textContent = text;
-    if (model.importQueueSignature !== signature) {
-      model.importQueueSignature = signature;
-      const results = byId('import-metadata-results');
-      const oldRows = new Map([...results.children].map((row) => [row.dataset.releaseId, row]));
-      const rows = items.map((entry) => {
-        const state = entry.errorCode === 'IMPORT_METADATA_STALE' ? 'stale' : entry.status;
-        const allowSourcePostTitle = supportsSourcePostTitle && state === 'no-title';
-        const key = JSON.stringify([entry.displayName, state, allowSourcePostTitle]);
-        const releaseId = String(entry.releaseId);
-        const existing = oldRows.get(releaseId);
-        if (existing?.dataset.queueKey === key) { oldRows.delete(releaseId); return existing; }
-        const row = el('div', 'import-result-row');
-        row.dataset.releaseId = releaseId;
-        row.dataset.queueKey = key;
-        row.append(el('span', 'import-result-status', IMPORT_METADATA_LABEL.get(state) ?? '待审核'),
-          el('span', '', entry.displayName ? `${entry.displayName} · #${entry.releaseId}` : `版本 #${entry.releaseId}`));
-        row.append(makeButton('核对候选', 'button secondary compact', async () => {
-          if (openImportMetadata(entry.releaseId)) return;
-          if (!model.busy && !document.querySelector('dialog[open]') && !model.state.releases.some(({ id }) => id === entry.releaseId)) {
-            await refresh();
-            if (model.view !== 'metadata' || openImportMetadata(entry.releaseId)) return;
-          }
-          showNotice('error', '暂时无法打开该版本，请刷新数据后重试。');
-        }));
-        if (allowSourcePostTitle) row.append(sourcePostTitleRetryForm(entry));
-        return row;
-      });
-      // Polling other entries should not discard a title in progress or move its input focus.
-      for (const row of oldRows.values()) row.remove();
-      rows.forEach((row, index) => {
-        if (results.children[index] !== row) results.insertBefore(row, results.children[index] ?? null);
-      });
-      byId('import-metadata-latest').hidden = before == null;
-      const more = byId('import-metadata-more');
-      more.hidden = !Number.isSafeInteger(data.nextBefore);
-      more.dataset.before = more.hidden ? '' : String(data.nextBefore);
+    if (queueIds.length) {
+      await request('/api/metadata/import-batch', { releaseIds: queueIds, action: 'queue', confirm: true });
     }
-    poll(items.some(({ status }) => status === 'queued' || status === 'searching') ? 3500 : 15000);
+    if (retryIds.length) {
+      const view = await request(`/api/metadata/import-batch?releaseIds=${retryIds.join(',')}`);
+      const tokens = {};
+      for (const item of asList(view.items)) {
+        if (retryIds.includes(item.releaseId) && item.retryToken) tokens[item.releaseId] = item.retryToken;
+      }
+      const ids = Object.keys(tokens).map(Number);
+      if (ids.length) {
+        await request('/api/metadata/import-batch', { releaseIds: ids, action: 'retry', retryTokens: tokens, confirm: true });
+      }
+    }
+    if (refreshIds.length) {
+      await request('/api/metadata/import-batch', { releaseIds: refreshIds, action: 'refresh', confirm: true });
+    }
+    model.centerSelected.clear();
+    model.centerData = null;
+    model.centerPage = 0;
+    model.centerOffset = 0;
+    await loadCenter();
+    showNotice('success', `已发起 ${count(new Set([...queueIds, ...retryIds, ...refreshIds]).size)} 个版本的资料查找。`);
   } catch (error) {
-    if (!isCurrent()) return;
-    feedback.textContent = `无法刷新审核列表：${error.message}`;
-    poll(15000);
+    showNotice('error', error.message);
+  } finally { setBusy(false); }
+}
+
+const BATCH_SAFE_FIELDS = ['titleJp', 'titleZh', 'maker', 'releaseDate', 'tags', 'cover'];
+
+async function performBatchApply(items) {
+  const failedItems = [];
+  let applied = 0;
+  setBusy(true);
+  try {
+    for (const item of items) {
+      try {
+        await request('/api/metadata/apply-fields', { ...item.context, fields: item.fields, confirm: true });
+        applied += 1;
+      } catch (error) {
+        failedItems.push({ ...item, error: error.message });
+      }
+    }
+    await loadState();
+    renderAll();
+    refreshReleaseDetailItems();
+    model.centerSelected.clear();
+    model.centerData = null;
+    model.centerPage = 0;
+    model.centerOffset = 0;
+    await loadCenter();
+  } finally { setBusy(false); }
+  showBatchApplyOutcome({ applied, failedItems });
+}
+
+function showBatchApplyOutcome({ applied, failedItems }) {
+  showNotice(failedItems.length ? 'error' : 'success',
+    `批量应用完成：成功 ${count(applied)} 个${failedItems.length ? `，失败 ${count(failedItems.length)} 个` : ''}。`);
+  if (!failedItems.length) return;
+  const retry = makeButton(`重试失败项（${count(failedItems.length)}）`, 'button secondary compact', () => {
+    openDecision({
+      title: '重试失败的批量应用？',
+      label: '确认重试',
+      text: `将只重试 ${count(failedItems.length)} 个失败作品；不会修改显示名或 RJ。`,
+      onConfirm: () => performBatchApply(failedItems),
+    });
+  });
+  byId('notice').append(' ', retry);
+}
+
+async function batchApplyHighConfidence() {
+  const rows = centerSelectedRows().filter((row) => row.status === '待核对' && row.reviewReleaseId);
+  if (!rows.length) { showNotice('error', '所选作品没有可批量应用的待核对候选。'); return; }
+  setBusy(true);
+  const items = [];
+  let skipped = 0;
+  try {
+    for (const row of rows) {
+      // The import-review endpoint returns the cached offer; no new outbound search happens here.
+      const data = await request('/api/metadata/search', { releaseId: row.reviewReleaseId, mode: 'auto', importReview: true });
+      const high = asList(data.candidates).filter((candidate) => candidate.verified === true
+        && (candidate.match === 'exact' || candidate.match === 'id'));
+      if (high.length !== 1 || !data.selection) { skipped += 1; continue; }
+      const candidate = high[0];
+      const fields = BATCH_SAFE_FIELDS.filter((field) => asList(candidate.applicableFields).includes(field));
+      if (!fields.length) { skipped += 1; continue; }
+      items.push({
+        name: row.name, releaseId: row.reviewReleaseId, candidate, fields,
+        context: { selectionId: data.selection.id, expectedRevision: data.selection.revision,
+          releaseId: row.reviewReleaseId, workId: data.selection.workId, source: candidate.source, id: candidate.id },
+      });
+    }
+  } catch (error) {
+    showNotice('error', `读取候选失败：${error.message}`);
+    return;
+  } finally { setBusy(false); }
+  if (!items.length) {
+    showNotice('error', `所选 ${count(rows.length)} 个作品都没有唯一的高置信候选，已跳过 ${count(skipped)} 个。`);
+    return;
   }
+  const fieldNames = [...new Set(items.flatMap((item) => item.fields))].map((field) => RELEASE_METADATA_FIELDS.get(field) ?? field).join('、');
+  openDecision({
+    title: '批量应用高置信资料？',
+    label: '确认批量应用',
+    text: `将为 ${count(items.length)} 个作品应用唯一高置信候选的字段：${fieldNames}；`
+      + `${skipped ? `跳过 ${count(skipped)} 个（无唯一高置信候选或无可应用字段）；` : ''}`
+      + '不会修改显示名或 RJ，应用前请确认这些候选确实是同一作品。',
+    onConfirm: () => performBatchApply(items),
+  });
+}
+
+async function batchQueueMaker() {
+  const ids = [...new Set([...model.centerSelected.values()].map((row) => row.latestReleaseId).filter(Boolean))];
+  if (!ids.length) { showNotice('error', '所选作品没有可查询的在库版本。'); return; }
+  setBusy(true);
+  try {
+    await request('/api/metadata/import-batch', { releaseIds: ids, action: 'queue', confirm: true });
+    model.centerSelected.clear();
+    model.centerData = null;
+    model.centerPage = 0;
+    model.centerOffset = 0;
+    await loadCenter();
+    showNotice('success', `已为 ${count(ids.length)} 个版本发起资料查找；查完后到「待处理」批量应用高置信资料即可补制作方。`);
+  } catch (error) {
+    showNotice('error', error.message);
+  } finally { setBusy(false); }
+}
+
+function centerReviewSafeFields(candidate) {
+  return BATCH_SAFE_FIELDS.filter((field) => asList(candidate?.applicableFields).includes(field));
+}
+
+function centerReviewConflict(row, candidate) {
+  const current = String(row?.rj ?? '').trim().toUpperCase();
+  const proposed = String(candidate?.rj ?? '').trim().toUpperCase();
+  return Boolean(current && proposed && current !== proposed);
+}
+
+function renderCenterReview() {
+  const items = model.centerReview ?? [];
+  const list = byId('center-review-list');
+  list.replaceChildren();
+  let applicable = 0;
+  for (const item of items) {
+    const card = el('article', 'center-review-card');
+    card.append(el('strong', '', item.row.name || `作品 #${item.row.workId}`));
+    if (!item.candidates.length) {
+      card.append(el('p', 'center-review-empty', '没有可用的缓存候选；请先点击「核对候选」在该版本详情中处理。'));
+      list.append(card);
+      continue;
+    }
+    if (!item.selection) {
+      card.append(el('p', 'center-review-empty',
+        `有 ${count(item.candidates.length)} 条候选，但没有可安全批量应用的字段；请打开版本详情逐项人工核对。`));
+      card.append(makeButton('打开版本详情', 'button secondary compact', () => {
+        byId('center-review-dialog').close();
+        openCenterWork(item.row);
+      }));
+      list.append(card);
+      continue;
+    }
+    const candidates = el('div', 'center-review-candidates');
+    item.candidates.forEach((candidate, index) => {
+      const label = el('label', 'center-review-candidate');
+      const radio = el('input');
+      radio.type = 'radio';
+      radio.name = `center-review-${item.row.workId}`;
+      radio.checked = index === item.candidateIndex;
+      radio.addEventListener('change', () => {
+        item.candidateIndex = index;
+        item.fields = new Set(centerReviewConflict(item.row, candidate) ? [] : centerReviewSafeFields(candidate));
+        renderCenterReview();
+      });
+      const title = candidate.titleJp || candidate.titleZh || candidate.title || candidate.id || candidate.rj || '未命名候选';
+      const conflict = centerReviewConflict(item.row, candidate);
+      label.append(radio, el('span', '', `[${candidate.source ?? '?'}] ${title} · ${candidate.match ?? ''}${candidate.verified ? ' · 已核验' : ' · 未核验'}`));
+      if (conflict) label.append(el('span', 'center-review-conflict', ' ⚠ 与当前 RJ 冲突'));
+      candidates.append(label);
+    });
+    card.append(candidates);
+    const candidate = item.candidates[item.candidateIndex];
+    if (centerReviewConflict(item.row, candidate)) {
+      card.append(el('p', 'center-review-empty', '所选候选的 RJ 与当前作品冲突；请换一个候选，或到版本详情手动处理。'));
+      list.append(card);
+      continue;
+    }
+    const safe = centerReviewSafeFields(candidate);
+    if (!safe.length) {
+      card.append(el('p', 'center-review-empty', '这个候选没有可安全应用的字段。'));
+      list.append(card);
+      continue;
+    }
+    const fields = el('div', 'center-review-fields');
+    for (const field of safe) {
+      const label = el('label');
+      const check = el('input');
+      check.type = 'checkbox';
+      check.checked = item.fields.has(field);
+      check.addEventListener('change', () => {
+        if (check.checked) item.fields.add(field); else item.fields.delete(field);
+        syncCenterReview();
+      });
+      label.append(check, el('span', '', RELEASE_METADATA_FIELDS.get(field) ?? field));
+      fields.append(label);
+    }
+    card.append(fields);
+    if ([...item.fields].length) applicable += 1;
+    list.append(card);
+  }
+  byId('center-review-summary').textContent = items.length
+    ? `已载入 ${count(items.length)} 个作品的缓存候选；取消勾选候选或字段即可跳过对应内容。只应用 日文名/中文名/制作方/发售日/标签/封面，不改显示名/RJ。`
+    : '没有可核对的待核对作品。';
+  byId('center-review-apply').disabled = applicable === 0;
+}
+
+function syncCenterReview() {
+  renderCenterReview();
+}
+
+async function openCenterReview() {
+  const rows = centerSelectedRows().filter((row) => centerReviewable(row));
+  if (!rows.length) { showNotice('error', '所选作品没有可批量核对的候选版本。'); return; }
+  model.centerReviewDone = false;
+  model.centerReviewRetry = false;
+  const feedback = byId('center-review-feedback');
+  feedback.hidden = true;
+  feedback.textContent = '';
+  const applyButton = byId('center-review-apply');
+  applyButton.textContent = '应用所选资料';
+  applyButton.disabled = true;
+  setBusy(true);
+  const items = [];
+  try {
+    for (const row of rows) {
+      const data = await request('/api/metadata/search', { releaseId: row.reviewReleaseId, mode: 'auto', importReview: true });
+      const candidates = asList(data.candidates);
+      const highIndex = candidates.findIndex((candidate) => candidate.verified === true
+        && (candidate.match === 'exact' || candidate.match === 'id') && !centerReviewConflict(row, candidate));
+      const candidateIndex = highIndex >= 0 ? highIndex : 0;
+      const chosen = candidates[candidateIndex];
+      const fields = new Set(candidates.length && !centerReviewConflict(row, chosen) ? centerReviewSafeFields(chosen) : []);
+      items.push({ row, data, candidates, candidateIndex, fields, failed: false, selection: data.selection ?? null });
+    }
+  } catch (error) {
+    showNotice('error', `读取候选失败：${error.message}`);
+    return;
+  } finally { setBusy(false); }
+  model.centerReview = items;
+  renderCenterReview();
+  byId('center-review-dialog').showModal();
+}
+
+function applyCenterReview(retryFailed = false) {
+  const items = (model.centerReview ?? []).filter((item) => (!retryFailed || item.failed)
+    && item.selection && item.candidates[item.candidateIndex] && [...item.fields].length);
+  if (!items.length) { showNotice('error', '没有选中要应用的候选字段。'); return; }
+  const fieldNames = [...new Set(items.flatMap((item) => [...item.fields]))]
+    .map((field) => RELEASE_METADATA_FIELDS.get(field) ?? field).join('、');
+  openDecision({
+    title: retryFailed ? '重试失败的候选？' : '应用这些候选资料？',
+    label: retryFailed ? '确认重试' : '确认应用',
+    text: `将应用 ${count(items.length)} 个作品的所选字段：${fieldNames}；不会修改显示名或 RJ。请确认候选与本地作品一致。`,
+    onConfirm: async () => {
+      const outcomes = [];
+      setBusy(true);
+      try {
+        for (const item of items) {
+          const candidate = item.candidates[item.candidateIndex];
+          try {
+            await request('/api/metadata/apply-fields', {
+              selectionId: item.selection.id, expectedRevision: item.selection.revision,
+              releaseId: item.row.reviewReleaseId, workId: item.selection.workId,
+              source: candidate.source, id: candidate.id, fields: [...item.fields], confirm: true,
+            });
+            item.failed = false;
+            outcomes.push({ name: item.row.name, ok: true });
+          } catch (error) {
+            item.failed = true;
+            outcomes.push({ name: item.row.name, ok: false, error: error.message });
+          }
+        }
+        await loadState();
+        renderAll();
+        refreshReleaseDetailItems();
+        model.centerSelected.clear();
+        model.centerData = null;
+        model.centerPage = 0;
+    model.centerOffset = 0;
+        await loadCenter();
+        const applied = outcomes.filter((outcome) => outcome.ok).length;
+        const failed = outcomes.length - applied;
+        const feedback = byId('center-review-feedback');
+        feedback.hidden = false;
+        feedback.className = `form-feedback ${failed ? 'error' : 'success'}`.trim();
+        feedback.textContent = [`批量核对应用完成：成功 ${count(applied)} 个${failed ? `，失败 ${count(failed)} 个` : ''}。`,
+          ...outcomes.map((outcome) => `${outcome.ok ? '✓' : '✗'} ${outcome.name}${outcome.ok ? '' : `：${outcome.error}`}`)].join('\n');
+        const applyButton = byId('center-review-apply');
+        applyButton.textContent = failed ? '重试失败项' : '关闭';
+        applyButton.disabled = false;
+        model.centerReviewDone = true;
+        model.centerReviewRetry = failed > 0;
+      } finally { setBusy(false); }
+    },
+  });
+}
+
+function openCenterManual(row) {
+  model.centerManualId = row.workId;
+  byId('center-manual-note').textContent = `为「${row.name || `作品 #${row.workId}`}」人工补充中文名/制作方/发售日/别名/简介；保存后会重新计算完成度。`;
+  byId('center-manual-maker').value = row.makerName ?? '';
+  byId('center-manual-release-date').value = row.releaseDate ?? '';
+  byId('center-manual-title-cn').value = row.titleCnRaw ?? '';
+  byId('center-manual-alias').value = row.alias ?? '';
+  byId('center-manual-description').value = row.description ?? '';
+  centerTagPicker.setLabels(Array.isArray(row.workTags) ? row.workTags : []);
+  model.centerManualRow = row;
+  const feedback = byId('center-manual-feedback');
+  feedback.hidden = true;
+  feedback.textContent = '';
+  byId('center-manual-dialog').showModal();
+}
+
+async function saveCenterManual(event) {
+  event.preventDefault();
+  const workId = model.centerManualId;
+  if (!Number.isSafeInteger(workId)) return;
+  const maker = byId('center-manual-maker').value.trim();
+  const releaseDate = byId('center-manual-release-date').value;
+  const titleCn = byId('center-manual-title-cn').value.trim();
+  const alias = byId('center-manual-alias').value.trim();
+  const description = byId('center-manual-description').value.trim();
+  const beforeTags = new Set(asList(model.centerManualRow?.workTags));
+  const nextTags = centerTagPicker.getLabels();
+  const addTags = nextTags.filter((tag) => !beforeTags.has(tag));
+  const removeTags = [...beforeTags].filter((tag) => !nextTags.includes(tag));
+  const feedback = byId('center-manual-feedback');
+  setBusy(true);
+  try {
+    await request('/api/work-manual-fields', { workId, maker, releaseDate, titleCn, alias, description, confirm: true });
+    if (addTags.length || removeTags.length) {
+      await request('/api/work-tags', { workIds: [workId], add: addTags, remove: removeTags });
+    }
+    await loadState();
+    renderAll();
+    byId('center-manual-dialog').close();
+    model.centerData = null;
+    model.centerPage = 0;
+    model.centerOffset = 0;
+    await loadCenter();
+    showNotice('success', '人工资料/标签已保存，完成度已重新计算。');
+  } catch (error) {
+    feedback.hidden = false;
+    feedback.className = 'form-feedback error';
+    feedback.textContent = error.message;
+  } finally { setBusy(false); }
+}
+
+function renderCenter() {
+  const data = model.centerData;
+  if (!data) return;
+  const counts = data.counts ?? {};
+  byId('center-summary').textContent = `需人工 ${count(counts.manual ?? 0)} · 待核对 ${count(counts.review ?? 0)}`
+    + ` · 未查找 ${count(counts.unqueried ?? 0)} · 可补全 ${count(counts.enrich ?? 0)}`
+    + ` · 暂不处理 ${count(counts.postponed ?? 0)} · 回收站 ${count(counts.hidden ?? 0)}`;
+  for (const button of document.querySelectorAll('[data-center-scope]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.centerScope === model.centerScope));
+  }
+  const buckets = byId('center-buckets');
+  buckets.hidden = model.centerScope !== 'inbox';
+  const recentField = byId('center-recent-filter-field');
+  recentField.hidden = model.centerScope !== 'recent';
+  if (!recentField.hidden) {
+    const select = byId('center-recent-filter');
+    select.value = model.centerRecentFilter ?? 'batch';
+    const note = byId('center-recent-note');
+    if (select.value === 'batch') {
+      note.textContent = data.latestBatch
+        ? '当前显示最近一次导入创建的资料条目；新导入会自动形成新批次。'
+        : '还没有导入批次记录，暂时按最近 14 天显示；下次导入起会记录批次。';
+    } else if (select.value === 'review') {
+      note.textContent = data.lastReviewedAt
+        ? `显示上次审核（${data.lastReviewedAt}）之后入库的待处理条目。`
+        : '还没有审核记录，当前显示全部待处理条目。';
+    } else {
+      note.textContent = `显示最近 ${count(Number(select.value) || 14)} 天入库的待处理条目。`;
+    }
+  }
+  if (model.centerScope === 'inbox') {
+    if (!buckets.children.length) {
+      for (const [value, label] of CENTER_BUCKETS) {
+        const button = makeButton(label, 'button secondary compact', () => {
+          model.centerBucket = value;
+          model.centerPage = 0;
+          model.centerOffset = 0;
+          model.centerData = null;
+          void loadCenter();
+        });
+        button.dataset.centerBucket = value;
+        buckets.append(button);
+      }
+    }
+    for (const button of buckets.children) {
+      button.setAttribute('aria-pressed', String((button.dataset.centerBucket ?? '') === (model.centerBucket ?? '')));
+    }
+  }
+  const items = data.items ?? [];
+  const manual = model.centerScope === 'inbox' && !model.centerBucket ? items.filter((row) => row.status === '需人工') : [];
+  const rest = manual.length ? items.filter((row) => !manual.includes(row)) : items;
+  const manualBlock = byId('center-manual');
+  manualBlock.hidden = !manual.length;
+  if (manual.length) {
+    byId('center-manual-count').textContent = `（${count(manual.length)}）`;
+    byId('center-manual-list').replaceChildren(...manual.map(centerRow));
+  }
+  const titles = { inbox: '其余待处理', recent: '最近入库待审核', enrich: '已完成但缺制作方（需补全）',
+    history: '已完成 / 已跳过', postponed: '暂不处理', hidden: '回收站' };
+  byId('center-section-title').textContent = titles[model.centerScope] ?? '作品';
+  byId('center-list').replaceChildren(...rest.map(centerRow));
+  byId('center-empty').hidden = rest.length + manual.length > 0;
+  byId('center-section').hidden = !rest.length;
+  renderCenterPager(data.total ?? items.length);
+  syncCenterBatch();
+}
+
+function renderCenterPager(total) {
+  const pager = byId('center-pager');
+  if (!pager) return;
+  const size = model.centerPageSize || 25;
+  const pages = Math.max(1, Math.ceil(Number(total || 0) / size));
+  model.centerPage = Math.max(0, Math.min(model.centerPage ?? 0, pages - 1));
+  pager.hidden = total <= size;
+  for (const direction of ['first', 'prev', 'next', 'last']) {
+    const button = pager.querySelector(`[data-page="${direction}"]`);
+    if (button) button.disabled = ['first', 'prev'].includes(direction) ? model.centerPage === 0 : model.centerPage + 1 === pages;
+  }
+  const label = pager.querySelector('[data-page="label"]');
+  if (label) label.textContent = `第 ${count(model.centerPage + 1)} / ${count(pages)} 页`;
+  pager.dataset.pages = String(pages);
+  const jump = pager.querySelector('form');
+  if (jump) {
+    const input = jump.querySelector('input');
+    jump.hidden = total <= size;
+    if (input) { input.max = String(pages); input.value = String(model.centerPage + 1); }
+  }
+}
+
+async function loadCenter() {
+  if (model.centerLoading) return;
+  model.centerLoading = true;
+  const list = byId('center-list');
+  if (!model.centerData) list.replaceChildren(el('p', 'muted', '正在读取资料…'));
+  try {
+    const size = model.centerPageSize || 25;
+    model.centerOffset = (model.centerPage ?? 0) * size;
+    const params = new URLSearchParams({ scope: model.centerScope, bucket: model.centerBucket ?? '',
+      limit: String(size), offset: String(model.centerOffset) });
+    if (model.centerScope === 'recent') {
+      const filter = model.centerRecentFilter ?? 'batch';
+      if (filter === 'review') params.set('recentMode', 'review');
+      else if (filter === 'batch') params.set('recentMode', 'batch');
+      else { params.set('recentMode', 'days'); params.set('recentDays', String(Number(filter) || 14)); }
+    }
+    const data = await request(`/api/metadata/workbench?${params}`);
+    model.centerData = data;
+    renderCenter();
+  } catch (error) {
+    list.replaceChildren(el('p', 'form-feedback error', `读取资料中心失败：${error.message}`));
+  } finally { model.centerLoading = false; }
 }
 
 async function updateImportReview(releaseId, action, sourcePostTitle) {
-  if (!canWrite() || (sourcePostTitle !== undefined && (action !== 'retry' || !canUseSourcePostTitle()))) return false;
+  if (!canWrite() || (sourcePostTitle !== undefined && action !== 'retry')) return false;
   setBusy(true);
   try {
     await request('/api/metadata/imports', { releaseId, action, confirm: true,
       ...(sourcePostTitle !== undefined && { sourcePostTitle }) });
     if (action === 'dismiss' && model.importReviewId === releaseId) byId('release-dialog').close();
-    if (model.view === 'metadata') void loadImportMetadataQueue(model.importQueueBefore);
+    refreshCenterAfterReview();
     showNotice('success', action === 'dismiss' ? '已跳过本次资料审核，游戏保持原样。' : '已重新排队查询资料。');
     return true;
   } catch (error) {
@@ -4738,7 +6379,11 @@ function renderImportResults(data, reviewIds = [], preview = null, deferred = fa
     ? el('a', 'button secondary compact', deferred ? '批量查询资料' : '查看资料审核') : null;
   if (batchLink) {
     batchLink.id = 'import-batch-review';
-    batchLink.href = `/metadata-batch.html?releaseIds=${reviewIds.join(',')}`;
+    batchLink.href = '#center';
+    batchLink.addEventListener('click', (event) => {
+      event.preventDefault();
+      openRecentMetadata();
+    });
   }
   holder.replaceChildren(summary, ...(batchLink ? [batchLink] : []), ...(rows.length ? rows : [el('p', 'muted', '没有结果。')]));
 }
@@ -5307,12 +6952,12 @@ function homeArt(item) {
   return stage;
 }
 
-function homeVersion(work) {
-  return work.versions.find((item) => item.id === model.homeSelectedReleaseId) ?? (work.series ? work.lastPlayed : work.primary);
+function homeVersion(work, releaseId = model.homeSelectedReleaseId) {
+  return work.versions.find((item) => item.id === releaseId) ?? (work.series ? work.lastPlayed : work.primary);
 }
 
-function openHomeVersionDetails(work, { autoMatch = false } = {}) {
-  const item = homeVersion(work);
+function openHomeVersionDetails(work, { autoMatch = false, releaseId = model.homeSelectedReleaseId } = {}) {
+  const item = homeVersion(work, releaseId);
   if (byId('release-dialog').open) return;
   showReleaseDetails([item, ...work.versions.filter((entry) => entry !== item && entry.workId === item.workId)], { drawer: true });
   if (autoMatch) {
@@ -5344,13 +6989,13 @@ function renderHomeInspectors(work) {
 
 const hasHomeDescription = (item) => item.description && !item.descriptionIsLegacyJapanese;
 
-function renderHomeInspector(work, panel = byId('home-inspector')) {
+function renderHomeInspector(work, panel = byId('home-inspector'), settings = {}) {
   panel.hidden = !work;
   panel.replaceChildren();
   if (!work) return;
   const options = new Map(model.state.options.map((option) => [option.id, option]));
   const { series, versions } = work;
-  const item = homeVersion(work);
+  const item = homeVersion(work, settings.releaseId ?? model.homeSelectedReleaseId);
   const cover = series ? work.primary : item;
   // Summary metadata belongs to the game, not to whichever chapter version is selected for file actions.
   const info = series ? work.info : item;
@@ -5362,13 +7007,21 @@ function renderHomeInspector(work, panel = byId('home-inspector')) {
   artFrame.append(art);
   const image = art.querySelector('img');
   if (image) {
-    const zoom = makeButton('查看大图 ↗', 'button secondary compact home-zoom', () => openCoverLightbox(cover, versions, options, series));
-    zoom.hidden = art.dataset.coverState !== 'present';
-    image.addEventListener('load', () => { zoom.hidden = false; });
-    artFrame.append(zoom);
+    // The cover itself opens the lightbox; no separate zoom button.
+    artFrame.classList.add('home-inspector-art-zoom');
+    artFrame.tabIndex = 0;
+    artFrame.setAttribute('role', 'button');
+    artFrame.setAttribute('aria-label', `查看大图：${work.name}`);
+    const openZoom = () => openCoverLightbox(cover, versions, options, series);
+    artFrame.addEventListener('click', openZoom);
+    artFrame.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      openZoom();
+    });
   }
   const body = el('div', 'home-inspector-body');
-  const title = el('h2', '', series?.name ?? display(item.titleJp, releaseName(item)));
+  const title = series ? el('h2', '', series.name) : bindWorkName(el('h2'), item, 'detail');
   title.id = `${panel.id}-title`;
   if (series && panel.id === 'home-game-details') {
     title.tabIndex = -1;
@@ -5376,7 +7029,12 @@ function renderHomeInspector(work, panel = byId('home-inspector')) {
   }
   body.append(title);
   const metadata = [series?.titleJp, info.circle, info.releaseDate, info.rj].filter(Boolean).join(' · ');
-  if (metadata) body.append(el('p', 'home-inspector-meta', metadata));
+  if (metadata || !series) {
+    const metaRow = el('p', 'home-inspector-meta-row');
+    if (metadata) metaRow.append(el('span', 'home-inspector-meta', metadata));
+    if (!series) appendWorkNameButton(metaRow, item, 'detail');
+    body.append(metaRow);
+  }
   const tags = el('div', 'home-inspector-badges');
   const statuses = new Set(versions.map((version) => version.status));
   const status = series && statuses.size > 1 ? '章节状态不一'
@@ -5394,14 +7052,18 @@ function renderHomeInspector(work, panel = byId('home-inspector')) {
       : versions.map((version) => [String(version.id), label(version)]);
     selectValues(select, choices, String(item.id), String(item.id));
     select.addEventListener('change', () => {
-      model.homeSelectedReleaseId = Number(select.value);
-      renderHomeInspectors(work);
+      const selectedId = Number(select.value);
+      if (settings.onSelectRelease) settings.onSelectRelease(selectedId);
+      else {
+        model.homeSelectedReleaseId = selectedId;
+        renderHomeInspectors(work);
+      }
       byId(select.id)?.focus({ preventScroll: true });
     });
     body.append(field('游戏版本', select));
   }
   const actions = releaseActions(item, false, { chooseChapter: series ? () => openSeriesChapters(series) : undefined });
-  const details = makeButton('版本详情', 'button secondary compact home-open-work', () => openHomeVersionDetails(work));
+  const details = makeButton('版本详情', 'button secondary compact home-open-work', () => (settings.openDetails ? settings.openDetails(work) : openHomeVersionDetails(work)));
   const starKey = panel.id + ':star';
   const star = series ? chapterFavoriteButton(work, starKey) : favoriteToggle(item, { key: starKey, name: work.name });
   actions.prepend(details, star);
@@ -5410,6 +7072,8 @@ function renderHomeInspector(work, panel = byId('home-inspector')) {
     actions.append(autoMatch);
   }
   actions.append(trashReleaseButton(item, `${panel.id}-trash`, '删除此版本'));
+  const savedata = savedataEntryButton(item, 'home-savedata');
+  if (savedata) actions.append(savedata);
   body.append(actions);
   if (panel.id === 'home-game-details') {
     const feedback = el('p', 'form-feedback favorite-dialog-feedback');
@@ -5418,7 +7082,8 @@ function renderHomeInspector(work, panel = byId('home-inspector')) {
     body.append(feedback);
   }
   // The series summary has no one-click launch; recommendations remain available in version details.
-  const isCurrent = () => model.view === 'home' && model.homeSelectedKey === work.key && homeVersion(work).id === item.id;
+  const isCurrent = () => (settings.isCurrent ? settings.isCurrent(item)
+    : model.view === 'home' && model.homeSelectedKey === work.key && homeVersion(work).id === item.id);
   if (!series && isCurrent()) appendMtoolLaunchRecommendation(body, item, isCurrent);
   const facts = el('dl', 'home-inspector-facts');
   addDetail(facts, '版本翻译', options.get(item.tsId)?.label ?? '未标注');
@@ -5465,12 +7130,12 @@ function selectHomeWork(work) {
   renderHomeInspector(work);
 }
 
-function homeCoverTile(work, words, index, pageItems) {
+function coverTile(work, words, index, pageItems, ctx) {
   const item = work.primary;
-  const selected = work.key === model.homeSelectedKey;
+  const selected = work.key === ctx.selectedKey;
   const tile = makeButton('', 'home-cover-tile', () => {
-    selectHomeWork(work);
-    if (!HOME_INLINE_INSPECTOR.matches) openHomeWork(work);
+    ctx.select(work);
+    if (!HOME_INLINE_INSPECTOR.matches) ctx.open(work);
   });
   tile.dataset.homeKey = work.key;
   tile.dataset.coverWorkId = String(item.workId);
@@ -5482,23 +7147,28 @@ function homeCoverTile(work, words, index, pageItems) {
   tile.setAttribute('aria-pressed', String(selected));
   const caption = el('span', 'home-cover-caption');
   const title = el('span', 'home-cover-name');
-  appendHighlight(title, name, words);
+  if (work.series) appendHighlight(title, name, words);
+  else bindWorkName(title, item, 'cover', words);
   caption.append(title);
   const sub = work.series ? `系列 · ${count(work.series.works.length)} 个章节` : [work.parentSeries?.name, item.circle, item.rj].filter(Boolean).join(' · ');
   if (sub) caption.append(el('span', 'home-cover-meta', sub));
-  tile.setAttribute('aria-label', work.series ? `${name}，${sub}` : name);
+  if (work.series) tile.setAttribute('aria-label', `${name}，${sub}`);
+  else bindWorkName(tile, item, 'cover', [], (currentName) => {
+    tile.title = currentName;
+    tile.setAttribute('aria-label', currentName);
+  });
   tile.append(homeArt(item), caption);
-  tile.addEventListener('dblclick', () => { if (HOME_INLINE_INSPECTOR.matches) openHomeWork(work); });
+  tile.addEventListener('dblclick', () => { if (HOME_INLINE_INSPECTOR.matches) ctx.open(work); });
   tile.addEventListener('keydown', (event) => {
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     if (event.key === 'Enter') {
       event.preventDefault();
-      selectHomeWork(work);
-      openHomeWork(work);
+      ctx.select(work);
+      ctx.open(work);
       return;
     }
-    const grid = byId('home-wall');
-    const columns = homeGridColumns();
+    const grid = byId(ctx.gridId);
+    const columns = gridColumnCount(grid, ctx.columns);
     const col = index % columns;
     const delta = { ArrowLeft: col > 0 ? -1 : 0, ArrowRight: col < columns - 1 ? 1 : 0,
       ArrowUp: -columns, ArrowDown: columns, Home: -index, End: pageItems.length - 1 - index }[event.key];
@@ -5506,7 +7176,7 @@ function homeCoverTile(work, words, index, pageItems) {
     event.preventDefault();
     const next = index + delta;
     if (!delta || !pageItems[next]) return;
-    selectHomeWork(pageItems[next]);
+    ctx.select(pageItems[next]);
     const nextTile = grid.children[next].querySelector('.home-cover-tile');
     nextTile.focus({ preventScroll: true });
     nextTile.scrollIntoView({ block: 'nearest' });
@@ -5514,11 +7184,19 @@ function homeCoverTile(work, words, index, pageItems) {
   const card = el('div', 'home-cover-card');
   card.dataset.homeKey = work.key;
   card.dataset.coverWorkId = String(item.workId);
-  const starKey = 'home-star:' + work.key;
+  const starKey = `${ctx.starPrefix}:${work.key}`;
   const star = work.series ? chapterFavoriteButton(work, starKey, true) : favoriteToggle(item, { iconOnly: true, key: starKey, name });
   star.tabIndex = selected ? 0 : -1;
-  card.append(tile, star);
-  if (model.homeScope === 'favorite' && model.state.capabilities?.favoriteFolders === true) {
+  // The tile is a button, so the rename pencil is a sibling pinned to the caption's meta line.
+  const frame = el('div', 'home-cover-tile-wrap');
+  if (!work.series) {
+    const rename = appendWorkNameButton(frame, item, 'cover');
+    if (rename) rename.tabIndex = selected ? 0 : -1;
+  }
+  frame.append(tile);
+  card.append(frame, star);
+  if (ctx.browseHits) appendBrowseHits(card, work.versions, words, ctx.hitScope ?? 'home');
+  if (ctx.favoriteMembership && model.homeScope === 'favorite' && model.state.capabilities?.favoriteFolders === true) {
     const membership = makeButton('收藏夹…', 'button secondary compact home-folder-member', () => {
       openFavoritePicker({ type: 'membership', workId: item.workId }, membership, '管理收藏夹：' + name,
         '默认收藏夹保留星标作品；以下操作只影响对应的自建收藏夹。');
@@ -5548,6 +7226,12 @@ function homeCoverTile(work, words, index, pageItems) {
   return card;
 }
 
+function homeCoverTile(work, words, index, pageItems) {
+  return coverTile(work, words, index, pageItems, {
+    gridId: 'home-wall', columns: homeColumns, selectedKey: model.homeSelectedKey,
+    select: selectHomeWork, open: openHomeWork, starPrefix: 'home-star', browseHits: true, favoriteMembership: true,
+  });
+}
 function resetHomeBrowse() {
   byId('global-query').value = '';
   model.homeScope = 'all';
@@ -5588,14 +7272,14 @@ function homeArtRank(item) {
   return item.coverPath ? homeCoverRanks.get(item.workId) ?? 1 : 0;
 }
 
-function renderHome({ keepSelection = false } = {}) {
+function renderHome({ keepSelection = false, preserveInspector = false } = {}) {
   if (!model.state || model.view !== 'home') return;
   const sort = byId('home-sort').value;
   syncBrowseDirection('home', sort);
   const recent = model.homeScope === 'recent';
   const defaultOrder = ({ cover: recent ? '最近启动优先' : '有封面优先', addedDesc: '入库时间由新到旧',
-    lastPlayed: '启动时间由近到远', releaseDateDesc: '发售日由新到旧', name: '按名称排列' })[sort];
-  const undated = ['addedDesc', 'releaseDateDesc'].includes(sort) || (sort === 'lastPlayed' && !recent);
+    lastPlayed: '启动时间由近到远', firstPlayed: '首次启动时间由近到远', releaseDateDesc: '发售日由新到旧', name: '按名称排列' })[sort];
+  const undated = ['addedDesc', 'releaseDateDesc'].includes(sort) || ((sort === 'lastPlayed' || sort === 'firstPlayed') && !recent);
   byId('home-sort-note').textContent = '正序：' + defaultOrder + '；倒序：完全反转。' + (undated ? '未记录时间的作品正序排在最后，倒序排在最前。' : '');
   const folder = renderFavoriteFolders();
   const folderWorkIds = folder ? new Set(folder.workIds) : null;
@@ -5632,15 +7316,20 @@ function renderHome({ keepSelection = false } = {}) {
     const info = series && (ordered.find((item) => series.titleJp && item.titleJp === series.titleJp) ??
       ordered.find((item) => item.rj || item.circle || item.releaseDate) ?? primary);
     const summary = series && (hasHomeDescription(info) ? info : ordered.find(hasHomeDescription) ?? info);
-    const chapter = !series && parentSeries?.works.find((entry) => entry.id === primary.workId);
-    matches.push({ key, series, parentSeries, primary, info, summary, versions, latest, lastPlayed, newest,
-      name: series?.name ?? (chapter ? groupWorkLabel(chapter) : coverName(primary)) });
+    // First launch of a grouped game = its earliest first-played version.
+    const firstStarted = versions.reduce((earliest, entry) => (entry.firstPlayedAt && (!earliest || entry.firstPlayedAt < earliest)
+      ? entry.firstPlayedAt : earliest), null);
+    matches.push({ key, series, parentSeries, primary, info, summary, versions, latest, lastPlayed, firstStarted, newest,
+      name: series?.name ?? coverName(primary) });
   }
   if ((model.homeScope === 'recent' && sort === 'cover') || sort === 'lastPlayed') {
     matches.sort((a, b) => LIBRARY_SORTS.get('lastPlayed')(a.lastPlayed, b.lastPlayed));
   } else if (sort === 'cover' || sort === 'addedDesc') {
     matches.sort((a, b) => (sort === 'cover' ? homeArtRank(b.primary) - homeArtRank(a.primary) : 0) ||
       LIBRARY_SORTS.get('addedDesc')(a.latest, b.latest));
+  } else if (sort === 'firstPlayed') {
+    matches.sort((a, b) => String(b.firstStarted ?? '').localeCompare(String(a.firstStarted ?? ''))
+      || collator.compare(a.name, b.name) || a.primary.id - b.primary.id);
   } else if (sort === 'name') {
     matches.sort((a, b) => collator.compare(a.name, b.name) || a.primary.id - b.primary.id);
   } else {
@@ -5663,7 +7352,8 @@ function renderHome({ keepSelection = false } = {}) {
   const [page, pageItems] = makePage('home-pager', matches, model.homePage, pageSize);
   const selected = pageItems.find((work) => work.key === model.homeSelectedKey) ?? pageItems[0];
   const selectedKey = selected?.key ?? null;
-  if (selectedKey !== model.homeSelectedKey) model.homeSelectedReleaseId = null;
+  const selectionChanged = selectedKey !== model.homeSelectedKey;
+  if (selectionChanged) model.homeSelectedReleaseId = null;
   model.homeSelectedKey = selectedKey;
   model.homePage = page;
   byId('home-wall-title').textContent = words.length ? '搜索结果' : ({ all: '封面墙', recent: '最近游玩', favorite: folder?.name ?? '我的收藏' })[model.homeScope];
@@ -5692,129 +7382,7 @@ function renderHome({ keepSelection = false } = {}) {
       ? makeButton('导入游戏', 'button primary compact', () => setView('import'))
       : makeButton(words.length ? '清除搜索' : '返回全部游戏', 'button secondary compact', resetHomeBrowse));
   }
-  renderHomeInspectors(selected);
-}
-
-async function loadMatchWorkbench() {
-  if (model.matchLoading) return;
-  model.matchLoading = true;
-  try {
-    model.matchWorkbench = await request('/api/dlsite/workbench');
-    model.matchLoaded = true;
-    renderMatch();
-  } catch (error) {
-    byId('match-rows').replaceChildren(el('p', 'form-feedback error', `读取匹配报告失败：${error.message}`));
-    model.matchLoaded = false;
-  } finally { model.matchLoading = false; }
-}
-
-function matchFilteredItems() {
-  const data = model.matchWorkbench;
-  if (!data) return [];
-  const query = (byId('match-query')?.value ?? '').trim().toLowerCase();
-  const filter = byId('match-status')?.value ?? '';
-  return (data.items ?? []).filter((item) => {
-    if (filter === 'done' && !(item.decision || item.confirmed)) return false;
-    if (filter === 'pending' && (item.decision || item.confirmed)) return false;
-    if (filter && !['done', 'pending'].includes(filter) && item.status !== filter) return false;
-    if (!query) return true;
-    const text = [item.displayName, item.titleJp, item.currentRj, item.circle,
-      ...item.candidates.flatMap((candidate) => [candidate.rj, candidate.title, candidate.titleJp, candidate.circle]),
-      ...(item.japaneseNames ?? [])].join(' ').toLowerCase();
-    return text.includes(query);
-  });
-}
-
-function renderMatch() {
-  const holder = byId('match-rows');
-  if (!holder) return;
-  if (!model.matchWorkbench) {
-    holder.replaceChildren(el('p', 'muted', '正在读取匹配报告…'));
-    byId('match-empty').hidden = true;
-    return;
-  }
-  const matches = matchFilteredItems();
-  const [page, pageItems] = makePage('match-pager', matches, model.matchPage, 20);
-  model.matchPage = page;
-  byId('match-results').textContent = `${count(matches.length)} / ${count(model.matchWorkbench.total)} 条`;
-  byId('match-empty').hidden = matches.length !== 0;
-  const rows = pageItems.map((item) => {
-    const row = el('article', 'match-row');
-    const local = el('div', 'match-local');
-    local.append(coverThumb(item.workId));
-    const localBody = el('div', 'match-local-body');
-    localBody.append(el('strong', '', item.displayName));
-    localBody.append(el('p', 'meta', [item.currentRj, item.circle, item.confirmed ? '已确认' : null,
-      item.decision === 'skipped' ? '已跳过' : null].filter(Boolean).join(' · ')));
-    localBody.append(el('span', `match-status-badge status-${item.status}`, item.status));
-    localBody.append(makeButton('详情', 'button secondary compact', () => {
-      const release = model.state.releases.find((entry) => entry.workId === item.workId);
-      if (release) showReleaseDetails([release], { drawer: true });
-    }));
-    local.append(localBody);
-    const candidates = el('div', 'match-candidates');
-    const list = item.candidates.length ? item.candidates.slice(0, 4) : [];
-    if (!list.length) candidates.append(el('p', 'muted', '报告没有候选；可到版本详情使用联网搜索。'));
-    for (const candidate of list) {
-      const candidateNode = el('div', 'match-candidate');
-      const cover = el('div', 'match-candidate-cover');
-      if (candidate.coverUrl) {
-        const image = el('img');
-        image.loading = 'lazy';
-        image.alt = candidate.title ?? candidate.rj;
-        image.src = `/api/dlsite/cover?url=${encodeURIComponent(candidate.coverUrl)}`;
-        image.addEventListener('error', () => { image.remove(); });
-        cover.append(image);
-      }
-      const body = el('div', 'match-candidate-body');
-      body.append(el('strong', '', candidate.titleJp || candidate.title || candidate.rj));
-      body.append(el('p', 'meta', [candidate.rj, candidate.circle, candidate.releaseDate,
-        `score ${candidate.score ?? '—'}`].filter(Boolean).join(' · ')));
-      const actions = el('div', 'match-candidate-actions');
-      const apply = makeButton('应用', 'button primary compact', () => applyMatchCandidate(item, candidate));
-      apply.disabled = !canWrite() || item.decision === 'skipped' || item.currentRj === candidate.rj;
-      const skip = makeButton('跳过', 'button secondary compact', () => skipMatchCandidate(item));
-      skip.disabled = !canWrite() || Boolean(item.decision);
-      actions.append(apply, skip);
-      body.append(actions);
-      candidateNode.append(cover, body);
-      candidates.append(candidateNode);
-    }
-    row.append(local, candidates);
-    return row;
-  });
-  holder.replaceChildren(...(rows.length ? rows : [el('p', 'muted', '没有符合条件的候选。')]));
-  const nav = byId('nav-match');
-  if (nav) {
-    const pending = (model.matchWorkbench.items ?? []).filter((item) => !item.decision && !item.confirmed).length;
-    nav.hidden = !pending;
-    nav.textContent = pending ? count(pending) : '';
-  }
-}
-
-async function applyMatchCandidate(item, candidate) {
-  if (!canWrite()) return;
-  if (!candidate?.rj) return;
-  showNotice('working', `正在应用 ${candidate.rj}…`);
-  setBusy(true);
-  try {
-    await request('/api/dlsite/apply', { workId: item.workId, rj: candidate.rj, covers: true, tags: true, confirm: true });
-    await request('/api/dlsite/workbench/decision', { workId: item.workId, status: 'applied', rj: candidate.rj });
-    await loadState();
-    model.matchLoaded = false;
-    await loadMatchWorkbench();
-    renderAll();
-    showNotice('success', `已应用 ${candidate.rj}。`);
-  } catch (error) {
-    showNotice('error', error.message);
-  } finally { setBusy(false); }
-}
-
-async function skipMatchCandidate(item) {
-  if (!canWrite() || !item) return;
-  mutate('/api/dlsite/workbench/decision', { workId: item.workId, status: 'skipped' }, '已跳过该候选。', {
-    onSaved: () => { model.matchLoaded = false; loadMatchWorkbench(); },
-  });
+  if (!preserveInspector || selectionChanged) renderHomeInspectors(selected);
 }
 
 function groupButton(text, action, variant = 'secondary', write = true) {
@@ -6121,7 +7689,7 @@ function renderLibraryDetails(groups, options) {
     button.type = 'button';
     button.append(coverThumb(item.workId));
     const body = el('span', 'details-list-body');
-    body.append(el('strong', '', releaseName(item)));
+    body.append(bindWorkName(el('strong'), item, 'cover', searchWords(byId('global-query').value)));
     body.append(el('small', 'meta', [item.rj, options.get(item.tsId)?.label].filter(Boolean).join(' · ')));
     button.append(body);
     button.dataset.workId = String(item.workId);
@@ -6133,7 +7701,11 @@ function renderLibraryDetails(groups, options) {
       holder.querySelector('.details-list').scrollTo(scroll);
       holder.querySelector(`.details-list-item[data-work-id="${item.workId}"]`)?.focus({ preventScroll: true });
     });
-    list.append(button);
+    const row = el('div', 'details-list-name-row');
+    row.append(button);
+    if (supportsWorkDisplayNames()) appendWorkNameButton(row, item, 'cover');
+    appendBrowseHits(row, groups.get(item.workId), searchWords(byId('global-query').value));
+    list.append(row);
   }
   const center = el('div', 'details-center');
   const hero = el('div', 'details-hero');
@@ -6141,7 +7713,10 @@ function renderLibraryDetails(groups, options) {
   addHeroArt(hero, heroBody, current, 'details');
   const copy = el('div', 'details-copy');
   copy.append(el('p', 'eyebrow', [current.circle, current.releaseDate].filter(Boolean).join(' · ') || '未记录'));
-  copy.append(el('h2', '', releaseName(current)));
+  const titleRow = el('div', 'details-title-row');
+  titleRow.append(bindWorkName(el('h2'), current, 'detail'));
+  appendWorkNameButton(titleRow, current, 'detail');
+  copy.append(titleRow);
   const actions = releaseActions(current, false);
   actions.append(makeButton('详情', 'button secondary compact', () => showReleaseDetails(groups.get(current.workId), { drawer: true })));
   copy.append(actions);
@@ -6175,7 +7750,140 @@ function renderLibraryDetails(groups, options) {
 
 let libraryCoverColumns = 1;
 
-function renderLibrary({ keepCoverPosition = false } = {}) {
+// ---------- 随机游戏：从已入库作品里抽一批封面，交互与首页封面墙一致 ----------
+const RANDOM_DEFAULT_COUNT = 24;
+const RANDOM_BATCH_KEY = 'random-batch-v2';
+const RANDOM_COUNT_KEY = 'random-count-v2';
+
+function randomCount() {
+  const input = byId('random-count');
+  const stored = Number(localStorage.getItem(RANDOM_COUNT_KEY));
+  const fallback = Number.isInteger(stored) && stored >= 1 && stored <= 100 ? stored : RANDOM_DEFAULT_COUNT;
+  const value = Math.min(100, Math.max(1, Number.parseInt(input?.value ?? '', 10) || fallback));
+  if (input && document.activeElement !== input) input.value = String(value);
+  return value;
+}
+
+function readRandomBatch() {
+  try {
+    const value = JSON.parse(localStorage.getItem(RANDOM_BATCH_KEY) ?? 'null');
+    return value && Array.isArray(value.keys) && Number.isInteger(value.count) ? value : null;
+  } catch { return null; }
+}
+
+function saveRandomBatch(keys, count) {
+  try { localStorage.setItem(RANDOM_BATCH_KEY, JSON.stringify({ keys, count })); } catch { /* storage disabled */ }
+}
+
+function randomEntries() {
+  const seriesById = new Map(model.series.map((series) => [series.id, series]));
+  const groups = new Map();
+  for (const item of model.state.releases) {
+    const parentSeries = seriesById.get(item.seriesId) ?? null;
+    const key = parentSeries ? `series:${parentSeries.id}` : `work:${item.workId}`;
+    if (!groups.has(key)) groups.set(key, { key, series: parentSeries, parentSeries, versions: [] });
+    groups.get(key).versions.push(item);
+  }
+  return [...groups.values()].map(({ key, series, parentSeries, versions }) => {
+    const ordered = sortLibrary([...versions], 'lastPlayed');
+    const lastPlayed = ordered[0];
+    const firstStarted = versions.reduce((earliest, entry) => (entry.firstPlayedAt && (!earliest || entry.firstPlayedAt < earliest)
+      ? entry.firstPlayedAt : earliest), null);
+    if (!series) {
+      const primary = ordered[0];
+      return { key, series, parentSeries, primary, info: primary, summary: primary, versions, latest: primary,
+        lastPlayed, firstStarted, newest: primary, name: coverName(primary) };
+    }
+    const primary = ordered.reduce((best, item) => homeArtRank(item) > homeArtRank(best) ? item : best, lastPlayed);
+    const latest = sortLibrary([...versions], 'addedDesc')[0];
+    const newest = sortLibrary([...versions], 'releaseDateDesc')[0];
+    const info = ordered.find((item) => series.titleJp && item.titleJp === series.titleJp)
+      ?? ordered.find((item) => item.rj || item.circle || item.releaseDate) ?? primary;
+    const summary = hasHomeDescription(info) ? info : ordered.find(hasHomeDescription) ?? info;
+    return { key, series, parentSeries, primary, info, summary, versions, latest, lastPlayed, firstStarted, newest, name: series.name };
+  });
+}
+
+function drawRandomBatch(entries, countWanted) {
+  const pool = [...entries];
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const picked = pool.slice(0, countWanted);
+  saveRandomBatch(picked.map((entry) => entry.key), countWanted);
+  return picked;
+}
+
+function randomVersion(work) {
+  return homeVersion(work, model.randomSelectedReleaseId);
+}
+
+function openRandomWork(work) {
+  if (work.series) { openSeriesChapters(work.series); return; }
+  const version = randomVersion(work);
+  showReleaseDetails([version, ...work.versions.filter((entry) => entry !== version && entry.workId === version.workId)], { drawer: true });
+}
+
+function renderRandomInspector(work) {
+  if (!work) return;
+  renderHomeInspector(work, byId('random-inspector'), {
+    releaseId: model.randomSelectedReleaseId,
+    onSelectRelease: (releaseId) => { model.randomSelectedReleaseId = releaseId; renderRandomInspector(work); },
+    openDetails: (entry) => openRandomWork(entry),
+    isCurrent: (item) => model.view === 'random' && model.randomSelectedKey === work.key && item.id === randomVersion(work).id,
+  });
+}
+
+function selectRandomWork(work) {
+  model.randomSelectedKey = work.key;
+  model.randomSelectedReleaseId = null;
+  for (const card of byId('random-wall').children) {
+    const tile = card.querySelector('.home-cover-tile');
+    if (!tile) continue;
+    const selected = tile.dataset.homeKey === work.key;
+    tile.setAttribute('aria-pressed', String(selected));
+    tile.tabIndex = selected ? 0 : -1;
+    card.querySelectorAll('button:not(.home-cover-tile)').forEach((button) => { button.tabIndex = selected ? 0 : -1; });
+  }
+  renderRandomInspector(work);
+}
+
+function renderRandom({ reroll = false } = {}) {
+  if (!model.state || !byId('random-wall')) return;
+  const countWanted = randomCount();
+  const entries = randomEntries();
+  const entryByKey = new Map(entries.map((entry) => [entry.key, entry]));
+  const target = Math.min(countWanted, entries.length);
+  let picked = [];
+  const stored = reroll ? null : readRandomBatch();
+  if (stored && stored.count === countWanted && stored.keys.length === target) {
+    picked = stored.keys.map((key) => entryByKey.get(key)).filter(Boolean);
+    if (picked.length !== target) picked = [];
+  }
+  if (!picked.length) picked = drawRandomBatch(entries, countWanted);
+  const grid = byId('random-wall');
+  const selected = picked.find((work) => work.key === model.randomSelectedKey) ?? picked[0] ?? null;
+  model.randomSelectedKey = selected?.key ?? null;
+  if (!selected) model.randomSelectedReleaseId = null;
+  const ctx = {
+    gridId: 'random-wall', columns: 1, selectedKey: model.randomSelectedKey, select: selectRandomWork,
+    open: openRandomWork, starPrefix: 'random-star', browseHits: false, favoriteMembership: false,
+  };
+  grid.replaceChildren(...picked.map((work, index) => coverTile(work, [], index, picked, ctx)));
+  grid.hidden = !picked.length;
+  const inspector = byId('random-inspector');
+  inspector.hidden = !selected;
+  if (selected) renderRandomInspector(selected); else inspector.replaceChildren();
+  const empty = byId('random-empty');
+  empty.hidden = Boolean(picked.length);
+  empty.replaceChildren(el('p', '', entries.length ? '这个数量下没有可抽取的作品。' : '游戏库里还没有已入库作品。'));
+  byId('random-result-count').textContent = picked.length
+    ? `已抽 ${count(picked.length)} 个作品 · 共 ${count(entries.length)} 个${entries.length !== model.state.releases.length ? '（系列按一个作品计）' : ''}`
+    : '';
+  byId('random-note').textContent = '点封面在右侧查看；“换一批”才重新随机，刷新页面保留当前批次；数量可修改（1–100）。';
+}
+function renderLibrary({ keepCoverPosition = false, preserveKeyboard = false } = {}) {
   syncLibraryViewTabs();
   const allItems = model.state.releases;
   const coverOnly = byId('library-cover-only').checked;
@@ -6255,8 +7963,11 @@ function renderLibrary({ keepCoverPosition = false } = {}) {
   const [page, pageItems] = makePage('library-pager', itemsToPage, model.libraryPage, size);
   model.libraryPage = page;
   model.libraryOnPage = cards ? [] : pageItems;
+  const active = preserveKeyboard ? model.keyboardItems?.[model.keyboardResult]?.[0] : null;
   model.keyboardItems = pageItems.map((item) => cards ? item : [item]);
-  model.keyboardResult = -1;
+  model.keyboardResult = active
+    ? model.keyboardItems.findIndex(([item]) => cards ? item.workId === active.workId : item.id === active.id)
+    : -1;
   setResultCount('library-results', matches.length, items.length);
   const empty = matches.length === 0;
   byId('library-table-wrap').hidden = empty || cards || details;
@@ -6278,12 +7989,13 @@ function renderLibrary({ keepCoverPosition = false } = {}) {
   byId('library-empty-title').textContent = items.length ? '没有符合条件的条目' : '还没有已入库条目';
   byId('library-empty-message').textContent = items.length ? '请尝试其他关键词或清除筛选。' : '先在候选复核中确认入库。';
   byId('library-empty-action').textContent = items.length ? '清除筛选' : '前往候选复核';
-  const rows = model.libraryOnPage.map((item) => {
+  const rows = model.libraryOnPage.map((item, index) => {
     const tr = el('tr');
+    tr.toggleAttribute('data-active', index === model.keyboardResult);
     const checkCell = el('td', 'check-column');
     const check = el('input');
     check.type = 'checkbox';
-    check.setAttribute('aria-label', `勾选 ${releaseName(item)}`);
+    bindWorkName(check, item, 'cover', [], (name) => check.setAttribute('aria-label', `勾选 ${name}`));
     check.addEventListener('change', () => {
       if (check.checked) model.librarySelection.add(item.id);
       else model.librarySelection.delete(item.id);
@@ -6294,13 +8006,12 @@ function renderLibrary({ keepCoverPosition = false } = {}) {
     const cell = el('div', 'library-work-cell');
     const body = el('div', 'library-work-body');
     const name = el('strong');
-    const title = el('bdi');
+    const title = bindWorkName(el('bdi'), item, 'cover', words);
     const path = el('bdi', 'path');
-    appendHighlight(title, releaseName(item), words);
     appendHighlight(path, display(item.relPath, '未记录目录'), words);
     name.append(title);
     body.append(name, path);
-    appendSearchHits(body, model.libraryHits.get(item.id), words);
+    appendBrowseHits(body, [item], words);
     if (item.root) body.append(el('small', '', item.root));
     cell.append(coverThumb(item.workId), body);
     work.append(cell);
@@ -6322,7 +8033,10 @@ function renderLibrary({ keepCoverPosition = false } = {}) {
     else grouping.textContent = '—';
     grouping.querySelector('button')?.toggleAttribute('disabled', !canWrite());
     const actions = el('td');
-    actions.append(releaseActions(item, true));
+    const actionRow = releaseActions(item, true);
+    // Keep the rename control between 「详情」 and 「启动」.
+    appendWorkNameTextButtonAt(actionRow, item, 1);
+    actions.append(actionRow);
     tr.append(checkCell, work, cat, el('td', '', display(item.rj, '—')), translation, grouping, actions);
     return tr;
   });
@@ -6338,7 +8052,7 @@ function updateBatchControls() {
   byId('batch-status').disabled = !canWrite() || !total;
   byId('batch-submit').disabled = !canWrite() || !total || !byId('batch-status').value;
   byId('batch-clear').disabled = !total;
-  const tagReady = Boolean(byId('batch-tag')?.value.trim());
+  const tagReady = batchTagPicker.getLabels().length > 0;
   byId('batch-tag-add').disabled = !canWrite() || !total || !tagReady;
   byId('batch-tag-remove').disabled = !canWrite() || !total || !tagReady;
   let checked = 0;
@@ -6387,16 +8101,16 @@ function selectedWorkIds() {
 }
 
 function submitBatchTags(mode) {
-  const input = byId('batch-tag');
-  const label = input.value.trim();
+  const labels = batchTagPicker.getLabels();
   const workIds = selectedWorkIds();
-  if (!canWrite() || !workIds.length || !label || !['add', 'remove'].includes(mode)) return;
-  const payload = { workIds, ...(mode === 'add' ? { add: [label] } : { remove: [label] }) };
+  if (!canWrite() || !workIds.length || !labels.length || !['add', 'remove'].includes(mode)) return;
+  const payload = { workIds, [mode]: labels };
+  const shown = labels.map((label) => `「${label}」`).join('、');
   const success = mode === 'add'
-    ? `已为 ${count(workIds.length)} 个作品添加标签「${label}」。`
-    : `已为 ${count(workIds.length)} 个作品移除标签「${label}」。`;
+    ? `已为 ${count(workIds.length)} 个作品添加标签 ${shown}。`
+    : `已为 ${count(workIds.length)} 个作品移除标签 ${shown}。`;
   mutate('/api/work-tags', payload, success, {
-    onSaved: () => { input.value = ''; updateBatchControls(); }
+    onSaved: () => { batchTagPicker.setLabels([]); updateBatchControls(); }
   });
 }
 
@@ -6776,49 +8490,6 @@ function renderManage() {
   renderRoots();
   renderRootRepair();
   renderCoverMigration();
-  renderAutoMatch();
-  if (!model.autoMatchReport) loadAutoMatchReport();
-}
-
-function renderAutoMatch() {
-  const holder = byId('auto-match-results');
-  const status = byId('auto-match-status');
-  if (!holder || !status) return;
-  const report = model.autoMatchReport;
-  if (!report) {
-    status.textContent = '未读取';
-    holder.replaceChildren(el('p', 'muted', '点击「刷新报告」读取批量匹配结果。'));
-    return;
-  }
-  const counts = report.counts ?? {};
-  status.textContent = report.processed ? `${report.processed}/${report.total}` : '空报告';
-  const summary = byId('auto-match-summary');
-  summary.hidden = false;
-  summary.textContent = `状态：${report.complete ? '已完成' : (report.running ? '运行中' : '未完成')}；计数：${Object.entries(counts).map(([key, value]) => `${key}=${value}`).join('、') || '—'}${report.stopReason ? `；提前停止：${report.stopReason}` : ''}`;
-  const rows = Array.isArray(report.sample) ? report.sample : [];
-  holder.replaceChildren();
-  if (!rows.length) {
-    holder.append(el('p', 'muted', '报告里还没有 matched 结果。'));
-    return;
-  }
-  for (const row of rows) {
-    const item = el('div', 'auto-match-row');
-    item.append(el('strong', '', `#${row.workId} ${row.displayName}`),
-      el('span', 'meta', [row.rj, row.title].filter(Boolean).join(' · ')));
-    holder.append(item);
-  }
-}
-
-async function loadAutoMatchReport() {
-  try {
-    model.autoMatchReport = await request('/api/dlsite/auto-match/report');
-    renderAutoMatch();
-  } catch (error) {
-    const status = byId('auto-match-status');
-    if (status) status.textContent = '读取失败';
-    const holder = byId('auto-match-results');
-    if (holder) holder.replaceChildren(el('p', 'form-feedback error', `读取批量匹配报告失败：${error.message}`));
-  }
 }
 
 function renderTags() {
@@ -7699,7 +9370,7 @@ async function loadFlattenPlan() {
   const input = byId('flatten-target');
   const targetRoot = input.value.trim();
   if (!targetRoot) {
-    showNotice('error', '请先填写目标库根（例如 E:\\Games），再加载计划。');
+    showNotice('error', '请先填写目标库根（例如 D:\\GameLibrary），再加载计划。');
     renderFlatten();
     return;
   }
@@ -8334,6 +10005,77 @@ const coverGridObserver = new ResizeObserver(() => {
 coverGridObserver.observe(byId('home-wall'));
 coverGridObserver.observe(byId('library-works'));
 byId('refresh').addEventListener('click', () => refresh(true));
+for (const button of document.querySelectorAll('[data-center-scope]')) {
+  button.addEventListener('click', () => {
+    model.centerScope = button.dataset.centerScope;
+    model.centerBucket = '';
+    model.centerPage = 0;
+    model.centerOffset = 0;
+    model.centerData = null;
+    model.centerSelected.clear();
+    void loadCenter();
+  });
+}
+wirePager('center', () => {
+  model.centerSelected.clear();
+  void loadCenter();
+});
+byId('nav-recent-metadata')?.addEventListener('click', () => openRecentMetadata());
+byId('center-recent-filter')?.addEventListener('change', () => {
+  model.centerRecentFilter = byId('center-recent-filter').value;
+  model.centerPage = 0;
+  model.centerOffset = 0;
+  model.centerSelected.clear();
+  void loadCenter();
+});
+for (const [mode, id] of [['all', 'center-select-all'], ['none', 'center-select-none'], ['invert', 'center-select-invert']]) {
+  byId(id)?.addEventListener('click', () => setCenterPageSelection(mode));
+}
+byId('center-batch-lookup')?.addEventListener('click', () => void batchLookupSelected());
+byId('center-batch-apply')?.addEventListener('click', () => void batchApplyHighConfidence());
+byId('center-batch-maker')?.addEventListener('click', () => void batchQueueMaker());
+byId('center-batch-review')?.addEventListener('click', () => void openCenterReview());
+byId('center-batch-postpone')?.addEventListener('click', () => void batchCenterStateAction('postponed'));
+byId('center-batch-delete')?.addEventListener('click', () => void batchCenterStateAction('hidden'));
+byId('center-batch-restore')?.addEventListener('click', () => void batchCenterStateAction('restore'));
+byId('center-review-cancel')?.addEventListener('click', () => byId('center-review-dialog').close());
+byId('center-review-apply')?.addEventListener('click', () => {
+  if (model.centerReviewDone) {
+    if (model.centerReviewRetry) {
+      model.centerReviewDone = false;
+      model.centerReviewRetry = false;
+      applyCenterReview(true);
+      return;
+    }
+    byId('center-review-dialog').close();
+    return;
+  }
+  applyCenterReview();
+});
+byId('center-review-dialog')?.addEventListener('close', () => {
+  model.centerReview = null;
+  model.centerReviewDone = false;
+});
+byId('center-manual-cancel')?.addEventListener('click', () => byId('center-manual-dialog').close());
+byId('center-manual-form')?.addEventListener('submit', (event) => void saveCenterManual(event));
+byId('center-batch-clear')?.addEventListener('click', () => {
+  model.centerSelected.clear();
+  renderCenter();
+});
+const randomRoll = byId('random-roll');
+if (randomRoll) randomRoll.addEventListener('click', () => renderRandom({ reroll: true }));
+const randomCountInput = byId('random-count');
+if (randomCountInput) {
+  randomCountInput.addEventListener('change', () => {
+    const value = Math.min(100, Math.max(1, Number.parseInt(randomCountInput.value, 10) || RANDOM_DEFAULT_COUNT));
+    randomCountInput.value = String(value);
+    localStorage.setItem(RANDOM_COUNT_KEY, String(value));
+    renderRandom({ reroll: true });
+  });
+}
+const savedataDialog = byId('savedata-dialog');
+savedataDialog.addEventListener('click', (event) => { if (event.target === savedataDialog) savedataDialog.close(); });
+byId('savedata-close').addEventListener('click', () => savedataDialog.close());
 for (const [prefix, rerender, filterIds] of [
   ['review', renderReview, REVIEW_FILTERS],
   ['mtool', renderMtool, ['mtool-query', 'mtool-status']],
@@ -8471,6 +10213,41 @@ byId('release-status-form').addEventListener('submit', (event) => {
     }
   });
 });
+releaseEditDetailNameButton = byId('release-edit-detail-name');
+releaseEditDetailNameButton.addEventListener('click', () => openWorkNameEditor(currentReleaseItem(), 'detail'));
+byId('work-display-name-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const scope = WORK_NAME_SCOPES.find((key) => key === document.activeElement?.dataset?.workNameScope) ?? 'cover';
+  void saveWorkDisplayName(scope, workNameInput(scope).value.trim());
+});
+for (const scope of WORK_NAME_SCOPES) {
+  const input = workNameInput(scope);
+  input.dataset.workNameScope = scope;
+  input.addEventListener('input', syncWorkNameControls);
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (!byId(`work-display-name-${scope}-save`).disabled) void saveWorkDisplayName(scope, input.value.trim());
+  });
+  byId(`work-display-name-${scope}-save`).addEventListener('click', () => void saveWorkDisplayName(scope, workNameInput(scope).value.trim()));
+  byId(`work-display-name-${scope}-clear`).addEventListener('click', () => {
+    if ((workNameEdit?.saved[scope] ?? null) === null) {
+      // Nothing stored yet: just put the automatic name back into the field.
+      workNameInput(scope).value = workNameAuto(scope);
+      byId(`work-display-name-${scope}-error`).hidden = true;
+      syncWorkNameControls();
+      return;
+    }
+    void saveWorkDisplayName(scope, null);
+  });
+}
+byId('work-display-name-close').addEventListener('click', closeWorkNameDialog);
+byId('work-display-name-dialog').addEventListener('cancel', (event) => {
+  if (WORK_NAME_SCOPES.some((scope) => workNameEdit?.pending[scope])) event.preventDefault();
+});
+byId('work-display-name-dialog').addEventListener('close', () => {
+  if (!byId('work-display-name-dialog').open) workNameEdit = null;
+});
 byId('health-refresh').addEventListener('click', () => loadHealth());
 byId('health-retry').addEventListener('click', () => loadHealth());
 byId('health-severity').addEventListener('change', renderHealth);
@@ -8578,14 +10355,11 @@ byId('batch-form').addEventListener('submit', (event) => {
     })
   });
 });
-byId('batch-tag').addEventListener('input', updateBatchControls);
-byId('batch-tag').addEventListener('keydown', (event) => {
-  if (event.isComposing || event.key !== 'Enter') return;
-  event.preventDefault();
-  submitBatchTags('add');
-});
 byId('batch-tag-add').addEventListener('click', () => submitBatchTags('add'));
 byId('batch-tag-remove').addEventListener('click', () => submitBatchTags('remove'));
+byId('release-tags-edit').addEventListener('click', openReleaseTagEditor);
+byId('release-tags-save').addEventListener('click', () => void saveReleaseTags());
+byId('release-tags-cancel').addEventListener('click', closeReleaseTagEditor);
 byId('stats-refresh').addEventListener('click', () => loadStats());
 byId('stats-retry').addEventListener('click', () => loadStats());
 byId('tag-label').addEventListener('input', () => byId('tag-label').setCustomValidity(''));
@@ -8766,23 +10540,33 @@ byId('duplicate-keep-back').addEventListener('click', () => {
 });
 byId('duplicate-keep-commit').addEventListener('click', commitDuplicateKeep);
 byId('decision-cancel').addEventListener('click', () => byId('decision-dialog').close());
-byId('auto-match-refresh')?.addEventListener('click', () => loadAutoMatchReport());
 byId('launch-check-run')?.addEventListener('click', () => runLaunchCheck());
 const releaseDialog = byId('release-dialog');
-function isReleaseBackdrop(event) {
-  if (event.target !== releaseDialog) return false;
-  const { left, right, top, bottom } = releaseDialog.getBoundingClientRect();
+function isDialogBackdrop(dialog, event) {
+  if (event.target !== dialog) return false;
+  const { left, right, top, bottom } = dialog.getBoundingClientRect();
   return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
 }
 let pressedReleaseBackdrop = false;
 releaseDialog?.addEventListener('pointerdown', (event) => {
-  pressedReleaseBackdrop = event.button === 0 && isReleaseBackdrop(event);
+  pressedReleaseBackdrop = event.button === 0 && isDialogBackdrop(releaseDialog, event);
 });
 releaseDialog?.addEventListener('pointercancel', () => { pressedReleaseBackdrop = false; });
 releaseDialog?.addEventListener('click', (event) => {
   // A drag from selectable text to the backdrop can also target the dialog on click.
-  if (pressedReleaseBackdrop && isReleaseBackdrop(event)) releaseDialog.close();
+  if (pressedReleaseBackdrop && isDialogBackdrop(releaseDialog, event)) releaseDialog.close();
   pressedReleaseBackdrop = false;
+});
+// The rename dialog is small; clicking its backdrop (but not dragging text out) closes it.
+const workNameDialog = byId('work-display-name-dialog');
+let pressedWorkNameBackdrop = false;
+workNameDialog.addEventListener('pointerdown', (event) => {
+  pressedWorkNameBackdrop = event.button === 0 && isDialogBackdrop(workNameDialog, event);
+});
+workNameDialog.addEventListener('pointercancel', () => { pressedWorkNameBackdrop = false; });
+workNameDialog.addEventListener('click', (event) => {
+  if (pressedWorkNameBackdrop && isDialogBackdrop(workNameDialog, event)) closeWorkNameDialog();
+  pressedWorkNameBackdrop = false;
 });
 byId('import-preview').addEventListener('click', () => runDirectImport(false));
 byId('import-execute').addEventListener('click', () => confirmDirectImport());
@@ -8798,9 +10582,6 @@ for (const id of ['import-root', 'import-type', 'import-move', 'import-paths']) 
   });
 }
 byId('import-browse').addEventListener('click', () => browseImportFolder());
-byId('import-metadata-refresh').addEventListener('click', () => loadImportMetadataQueue(model.importQueueBefore));
-byId('import-metadata-latest').addEventListener('click', () => loadImportMetadataQueue(null));
-byId('import-metadata-more').addEventListener('click', (event) => loadImportMetadataQueue(Number(event.currentTarget.dataset.before)));
 byId('export-preview')?.addEventListener('click', () => runExportGames(false));
 byId('export-query')?.addEventListener('input', () => renderExportOptions());
 byId('export-execute')?.addEventListener('click', () => confirmExportGames());
@@ -8877,15 +10658,6 @@ byId('group-member-form').addEventListener('submit', (event) => {
       label: '确认移动', onConfirm: add });
   } else add();
 });
-byId('match-query')?.addEventListener('input', () => { model.matchPage = 0; renderMatch(); });
-byId('match-status')?.addEventListener('change', () => { model.matchPage = 0; renderMatch(); });
-byId('match-reload')?.addEventListener('click', () => { model.matchLoaded = false; loadMatchWorkbench(); });
-wirePager('match', renderMatch);
-byId('auto-match-start')?.addEventListener('click', () => {
-  mutate('/api/dlsite/auto-match/start', { confirm: true }, '批量自动匹配已启动，可稍后刷新报告。', {
-    onSaved: () => setTimeout(() => loadAutoMatchReport(), 800),
-  });
-});
 for (const button of document.querySelectorAll('.library-view-tabs [data-layout]')) {
   button.addEventListener('click', () => {
     const select = byId('library-layout');
@@ -8961,5 +10733,27 @@ byId('archive-check-form').addEventListener('submit', (event) => {
 });
 byId('archive-check-query').addEventListener('input', () => updateFeatureControls());
 
+const centerTagPicker = createTagPicker({ placeholder: '搜索或新建标签…' });
+byId('center-manual-tag-picker').append(centerTagPicker.node);
+const batchTagPicker = createTagPicker({
+  placeholder: '输入或选择标签…',
+  onChange: () => updateBatchControls(),
+});
+byId('batch-tag-picker').append(batchTagPicker.node);
+const releaseTagPicker = createTagPicker({ placeholder: '搜索或新建标签…' });
+byId('release-tags-picker').append(releaseTagPicker.node);
+
 setView(viewFromLocation(), false, false);
-void refresh().then(() => { if (model.state && !model.stale) openLinkedImportMetadata(); });
+void refresh().then(() => {
+  document.documentElement.dataset.appReady = model.state ? 'true' : 'false';
+  const url = new URL(location.href);
+  const reviewId = Number(url.searchParams.get('reviewReleaseId'));
+  if (Number.isSafeInteger(reviewId) && reviewId > 0) {
+    url.searchParams.delete('reviewReleaseId');
+    url.hash = '#center';
+    history.replaceState(null, '', url);
+    setView('center');
+    if (!openImportMetadata(reviewId)) showNotice('error', '该版本已变动或不再可审核，请到资料中心重新查找。');
+  }
+});
+

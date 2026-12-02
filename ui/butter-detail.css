@@ -1,5 +1,5 @@
 /* Top-layer UI only: release details, confirmations, batch preview and the cover lightbox. */
-:is(#release-dialog, #decision-dialog, #review-batch-dialog, #cover-lightbox) {
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #cover-lightbox, #work-display-name-dialog, #savedata-dialog) {
   --bd-canvas: var(--bc-canvas, #15141b);
   --bd-panel: var(--bc-panel, #1e1d26);
   --bd-line: var(--bc-line, #35313e);
@@ -25,8 +25,8 @@
   scrollbar-color: #63596d var(--bd-panel);
 }
 
-:is(#release-dialog, #decision-dialog, #review-batch-dialog, #cover-lightbox)::backdrop { background: #0c0a11b0; }
-:is(#release-dialog, #decision-dialog, #review-batch-dialog, #cover-lightbox) :focus-visible {
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #cover-lightbox, #savedata-dialog)::backdrop { background: #0c0a11b0; }
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #cover-lightbox, #savedata-dialog) :focus-visible {
   outline: 2px solid var(--bd-accent);
   outline-offset: 2px;
 }
@@ -129,6 +129,16 @@
   max-block-size: min(90dvh, calc(100dvh - 2rem));
   padding: var(--bd-gutter);
   scroll-padding-block: var(--bd-sticky-size) 1.25rem;
+  /* The dialog itself never scrolls: a fixed header plus a scrolling body keeps text
+     selection inside the header from scrolling the whole panel back to the top. */
+  overflow: hidden;
+}
+
+/* Closed dialogs must stay hidden: the UA rule is `dialog:not([open])`, so an id-level
+   display would otherwise keep the whole panel laid out under the page. */
+#release-dialog[open] {
+  display: flex;
+  flex-direction: column;
 }
 
 #release-dialog.is-drawer {
@@ -259,7 +269,13 @@
 /* Optional native disclosure markup; base selectors work without these wrappers. */
 #release-dialog:has(> .bc-release-shell) { padding: 0; }
 #release-dialog:has(#release-feedback:not([hidden])) { --bd-sticky-size: 11rem; }
-#release-dialog .bc-release-shell { min-block-size: 100%; }
+#release-dialog .bc-release-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  max-block-size: 100%;
+}
 #release-dialog .bc-release-heading { display: flex; align-items: center; gap: clamp(9px, 2vw, 14px); }
 #release-dialog #release-title { min-inline-size: 0; }
 #release-hero-cover { flex: 0 0 auto; inline-size: clamp(4rem, 13vw, 7rem); }
@@ -273,9 +289,9 @@
 }
 
 #release-dialog .bc-release-header {
-  position: sticky;
+  position: static;
+  flex: 0 0 auto;
   z-index: 2;
-  inset-block-start: 0;
   padding-block: calc(var(--bd-gutter) + var(--bd-safe-top)) 11px;
   border-bottom: 1px solid var(--bd-line);
   background: var(--bd-panel);
@@ -288,7 +304,15 @@
   border: 0;
 }
 
-#release-dialog .bc-release-body { display: grid; gap: 11px; padding-block: 14px calc(22px + var(--bd-safe-bottom)); }
+#release-dialog .bc-release-body {
+  display: grid;
+  gap: 11px;
+  padding-block: 14px calc(22px + var(--bd-safe-bottom));
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 #release-dialog :is(.bc-release-body, .bc-release-fold-content) > * { min-inline-size: 0; margin: 0; }
 
 #release-dialog .bc-release-fold {
@@ -525,6 +549,23 @@
   color: #bae6d0;
 }
 
+#release-dialog .release-metadata-post {
+  display: grid; gap: 8px; padding: 12px 13px; border: 1px dashed var(--bd-accent);
+  border-radius: 10px; background: var(--bd-canvas);
+}
+#release-dialog .release-metadata-post-head { display: flex; align-items: center; gap: 8px; }
+#release-dialog .release-metadata-post-head h4 { margin: 0; font-size: .98rem; color: var(--bd-text); }
+#release-dialog .release-metadata-post-facts { margin: 0; }
+#release-dialog .release-metadata-post-description {
+  max-block-size: 9rem; margin: 0; overflow: auto; color: var(--bd-text); line-height: 1.6; white-space: pre-wrap;
+}
+#release-dialog .release-metadata-post-images { display: flex; flex-wrap: wrap; gap: 8px; }
+#release-dialog .release-metadata-post-images img {
+  display: block; inline-size: 96px; block-size: 96px; object-fit: cover;
+  border: 1px solid var(--bd-line); border-radius: 8px; background: var(--bd-control);
+}
+#release-dialog .release-metadata-group { margin: 4px 0 0; color: var(--bd-text); font-size: .92rem; }
+#release-dialog #release-metadata-search { min-inline-size: 0; }
 #release-dialog .dlsite-result-cover { align-self: start; }
 #release-dialog .dlsite-result-cover img { display: block; min-inline-size: 0; min-block-size: 0; object-fit: contain; }
 #release-dialog .dlsite-result .release-description-box {
@@ -642,3 +683,273 @@
 @media (prefers-reduced-motion: reduce) {
   #release-dialog.is-drawer { animation: none; }
 }
+
+#work-display-name-dialog {
+  margin: auto;
+  /* Wider than the generic decision dialog so names, cover and search results fit comfortably. */
+  inline-size: min(44rem, calc(100% - 1.5rem));
+  max-inline-size: 44rem;
+}
+#work-display-name-dialog input:not([type="checkbox"], [type="radio"]) { inline-size: 100%; min-inline-size: 0; font-size: 1rem; }
+#work-display-name-dialog .work-display-name-field {
+  display: grid; gap: 7px; margin: 0 0 12px; padding: 11px 12px;
+  border: 1px solid var(--bd-line, #ffffff1a); border-radius: 10px;
+}
+#work-display-name-dialog .work-display-name-field > h3 { margin: 0; font-size: .95rem; color: var(--bd-text, #f3ece2); }
+#work-display-name-dialog .work-display-name-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+#work-display-name-dialog #work-display-name-title { margin: 0; }
+#work-display-name-dialog .work-display-name-close {
+  flex: 0 0 auto; display: grid; place-items: center; inline-size: 40px; block-size: 40px;
+  margin: -6px -4px 0 0; padding: 0; border: 1px solid var(--bd-line, #ffffff1a); border-radius: 9px;
+  background: var(--bd-control, #2a2633); color: var(--bd-text, #f3ece2);
+  font: 1.5rem/1 system-ui, sans-serif; cursor: pointer;
+}
+#work-display-name-dialog .work-display-name-close:hover { color: #ffe0ad; border-color: #806142; }
+#work-display-name-dialog .work-display-name-close:focus-visible { outline: 2px solid var(--bd-accent, #ffe1a2); outline-offset: 2px; }
+#work-display-name-dialog #work-display-name-metadata { display: grid; gap: 8px; min-inline-size: 0; }
+#work-display-name-dialog #work-display-name-metadata .dlsite-results { gap: 8px; }
+/* Clue cards are narrow here: let the card wrap instead of squeezing a long title. */
+#work-display-name-dialog #work-display-name-metadata .dlsite-result { flex-wrap: wrap; gap: 8px; }
+#work-display-name-dialog #work-display-name-metadata .dlsite-result-cover { flex: 0 0 88px; inline-size: 88px; align-self: start; }
+#work-display-name-dialog #work-display-name-metadata .dlsite-result-body { flex: 1 1 180px; }
+#work-display-name-dialog #work-display-name-metadata .release-metadata-labels { flex-wrap: wrap; }
+#work-display-name-dialog #work-display-name-metadata .release-metadata-clues { display: grid; gap: 8px; }
+#work-display-name-dialog #work-display-name-metadata .release-metadata-clues > summary {
+  cursor: pointer; color: var(--bd-muted); font-size: .85rem; padding-block: 4px;
+}
+/* Candidate cards and previews follow the dark dialog theme; the base stylesheet is light. */
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .dlsite-result {
+  background: var(--bd-control, #26242f);
+  border-color: var(--bd-line, #35313e);
+  color: var(--bd-text, #f5f0f4);
+}
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .dlsite-result-cover {
+  background: var(--bd-canvas, #15141b);
+  color: var(--bd-muted, #aca5b3);
+}
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .dlsite-result-body h4,
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .release-description-box p {
+  color: var(--bd-text, #f5f0f4);
+}
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .dlsite-result-body .meta,
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .release-metadata-labels li {
+  color: var(--bd-muted, #aca5b3);
+}
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .dlsite-result-link {
+  color: var(--bd-accent, #ffd37c);
+}
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .release-metadata-labels li {
+  border-color: var(--bd-line, #35313e);
+}
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .release-description-box {
+  background: var(--bd-canvas, #15141b);
+  border-color: var(--bd-line, #35313e);
+}
+:is(#release-dialog, #decision-dialog, #review-batch-dialog, #work-display-name-dialog) .release-description-box summary {
+  color: var(--bd-accent, #ffd37c);
+}
+#work-display-name-dialog .release-metadata-fields { flex-direction: column; align-items: stretch; }
+#work-display-name-dialog .release-metadata-field { display: flex; inline-size: 100%; align-items: flex-start; gap: 8px; }
+#work-display-name-dialog .release-metadata-field input {
+  flex: none; inline-size: 1rem; block-size: 1rem; margin: 3px 0 0; accent-color: var(--bd-accent, #ffd37c);
+}
+#work-display-name-dialog .release-metadata-field > span,
+#work-display-name-dialog .release-metadata-field [data-metadata-field] { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+#work-display-name-dialog input:not([type="checkbox"], [type="radio"]), #work-display-name-dialog textarea, #work-display-name-dialog select {
+  background: var(--bd-canvas, #15141b);
+  border-color: var(--bd-control-line, #70667b);
+  color: var(--bd-text, #f5f0f4);
+}
+#work-display-name-dialog :is(.field > span, .meta, .help, .muted, .path) { color: var(--bd-muted, #aca5b3); }
+#work-display-name-dialog #work-display-name-cover-body .cover-manage { margin-block: 2px; }
+#work-display-name-dialog #work-display-name-cover-body .cover-preview { inline-size: 96px; block-size: 96px; }
+@media (max-width: 420px) {
+  #work-display-name-dialog #work-display-name-cover-body .cover-manage { flex-direction: column; align-items: stretch; }
+  #work-display-name-dialog #work-display-name-cover-body .cover-preview { inline-size: 100%; block-size: 150px; }
+  #work-display-name-dialog #work-display-name-cover-body .cover-preview-controls { flex-basis: auto; }
+}
+#work-display-name-dialog .work-display-name-actions { flex-wrap: wrap; }
+#work-display-name-dialog .button, .work-display-name-edit.button { min-block-size: 44px; }
+#work-display-name-dialog [id$='-error'] { color: #ffb9bb; }
+#work-display-name-dialog #work-display-name-status { color: #a9e5b7; }
+#release-edit-detail-name { margin-block-start: 5px; }
+@media (max-width: 360px) {
+  #work-display-name-dialog { padding: 14px; }
+  #work-display-name-dialog .work-display-name-actions > .button { flex: 1 1 auto; }
+}
+
+/* ---------- 查找全CG存档（详情弹窗 / 重命名弹窗共用面板） ---------- */
+#savedata-dialog {
+  margin: auto;
+  inline-size: min(44rem, calc(100% - 1.5rem));
+  max-inline-size: 44rem;
+}
+#savedata-dialog .work-display-name-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+#savedata-dialog #savedata-title { margin: 0; }
+#savedata-dialog .work-display-name-close {
+  flex: 0 0 auto; display: grid; place-items: center; inline-size: 40px; block-size: 40px;
+  margin: -6px -4px 0 0; padding: 0; border: 1px solid var(--bd-line, #ffffff1a); border-radius: 9px;
+  background: var(--bd-control, #2a2633); color: var(--bd-text, #f3ece2);
+  font: 1.5rem/1 system-ui, sans-serif; cursor: pointer;
+}
+#savedata-dialog .work-display-name-close:hover { color: #ffe0ad; border-color: #806142; }
+#savedata-dialog input:not([type="checkbox"], [type="radio"]), #savedata-dialog textarea, #savedata-dialog select {
+  background: var(--bd-canvas, #15141b);
+  border-color: var(--bd-control-line, #70667b);
+  color: var(--bd-text, #f5f0f4);
+}
+#savedata-dialog .savedata-result {
+  background: var(--bd-control, #26242f);
+  border-color: var(--bd-line, #35313e);
+  color: var(--bd-text, #f5f0f4);
+}
+#savedata-dialog .savedata-result .dlsite-result-body { flex: 1 1 auto; min-inline-size: 0; }
+#savedata-dialog .savedata-result .dlsite-result-body h4 { color: var(--bd-text, #f5f0f4); }
+#savedata-dialog .savedata-result .meta { color: var(--bd-muted, #aca5b3); }
+#savedata-dialog .savedata-result .dlsite-result-link { color: var(--bd-accent, #ffd37c); }
+#savedata-dialog .release-metadata-labels li { border-color: var(--bd-line, #35313e); color: var(--bd-muted, #aca5b3); }
+.savedata-saves { display: grid; gap: 6px; margin-block-start: 8px; }
+.savedata-save-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.savedata-staged-holder {
+  display: grid; gap: 6px; margin-block-start: 8px; padding: 9px 10px;
+  border: 1px dashed var(--bd-line, #35313e); border-radius: 8px;
+}
+.savedata-staged-files { margin: 0; padding-inline-start: 1.1rem; color: var(--bd-muted, #aca5b3); font-size: .85rem; }
+.savedata-warning { margin: 0; color: var(--bd-alert, #ffb9bb); font-size: .85rem; }
+.savedata-status { white-space: pre-line; }
+.savedata-dialog .savedata-results { margin-block-start: 8px; }
+.release-metadata-plan { display: grid; gap: 2px; }
+.release-metadata-plan-list { margin: 2px 0 0; padding-inline-start: 1.4rem; font-size: .85rem; color: var(--bd-muted, #aca5b3); }
+/* Editable automatic query words */
+.release-metadata-plan-list { list-style: decimal; }
+.release-metadata-plan-list > li { margin-block: 3px; }
+.release-metadata-plan-list input {
+  inline-size: 100%; min-inline-size: 0; padding: 4px 7px; border-radius: 6px;
+  border: 1px solid var(--bd-control-line, #70667b); background: var(--bd-canvas, #15141b); color: var(--bd-text, #f5f0f4);
+  font-size: .85rem;
+}
+#release-dialog .release-metadata-plan { margin-block: 6px 2px; }
+#work-display-name-dialog .release-metadata-plan { margin-block: 6px 2px; }
+/* Savedata candidate preview + direct apply */
+.savedata-result { flex-wrap: wrap; }
+.savedata-preview { flex: 0 0 96px; inline-size: 96px; align-self: start; }
+.savedata-preview img { inline-size: 100%; block-size: 100%; object-fit: cover; }
+.savedata-apply { white-space: normal; }
+/* ---------- 详情页/预览图尺寸与按钮重排（2026-11-30 23:25） ---------- */
+#release-dialog .bc-release-heading { align-items: flex-start; gap: clamp(12px, 2vw, 18px); }
+#release-hero-cover { inline-size: clamp(6rem, 11vw, 9rem); }
+#release-hero-cover .bc-release-cover { aspect-ratio: auto; block-size: auto; border-radius: 10px; }
+#release-hero-cover img { block-size: auto; max-block-size: 200px; object-fit: contain; }
+#release-dialog .bc-release-title-group { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 12px; flex: 1 1 auto; min-inline-size: 0; }
+#release-dialog #release-title { flex: 1 1 auto; font-size: clamp(1.15rem, .95rem + .9vw, 1.6rem); line-height: 1.28; }
+#release-edit-detail-name { flex: 0 0 auto; }
+#release-dialog .bc-release-header #release-detail-actions #release-edit-detail-name { min-inline-size: 5.5rem; }
+
+#release-dialog .bc-release-header #release-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 12px;
+}
+#release-dialog .bc-release-header #release-detail-actions > .release-actions { display: contents; }
+#release-dialog .bc-release-header #release-detail-actions .button {
+  flex: 1 1 auto;
+  inline-size: auto;
+  min-inline-size: clamp(6.5rem, 10vw, 8.75rem);
+  max-inline-size: 14rem;
+  justify-content: center;
+  padding-inline: 14px;
+}
+#release-dialog .bc-release-header #release-detail-actions .button.primary.desktop-action { min-inline-size: 8.5rem; }
+#release-dialog .bc-release-header #release-detail-actions > #release-favorite { margin-inline-start: auto; }
+#release-dialog .bc-release-header #release-detail-actions .release-actions .meta { flex: 1 0 100%; margin: 0; }
+
+/* Larger thumbnails where there is room. */
+#release-dialog .dlsite-result-cover { flex: 0 0 132px; inline-size: 132px; }
+.savedata-preview { flex: 0 0 128px; inline-size: 128px; }
+#work-display-name-dialog #work-display-name-cover-body .cover-preview { inline-size: 132px; block-size: 132px; }
+/* ---------- 候选卡：封面+身份一行，字段/存档整行，避免左侧空白 ---------- */
+.release-metadata-card,
+.savedata-result {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "cover head" "extra extra";
+  align-items: start;
+  gap: 10px 12px;
+}
+.release-metadata-card.no-cover,
+.savedata-result.no-cover { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "extra"; }
+.release-metadata-card > .dlsite-result-cover,
+.savedata-result > .dlsite-result-cover { grid-area: cover; align-self: start; }
+.release-metadata-card > .dlsite-result-body,
+.savedata-result > .dlsite-result-body { grid-area: head; min-inline-size: 0; }
+.release-metadata-card > .release-metadata-details { grid-area: extra; display: grid; gap: 8px; }
+.release-metadata-card > .import-metadata-choice { grid-area: extra; }
+.savedata-result > .savedata-saves { grid-area: extra; }
+.savedata-save-row { justify-content: space-between; }
+.savedata-save-row > .meta { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+
+/* Bigger thumbnails now that the card uses a grid header. */
+#release-dialog .release-metadata-card > .dlsite-result-cover { inline-size: clamp(150px, 24vw, 190px); }
+.savedata-result > .savedata-preview { flex: none; inline-size: 168px; }
+#work-display-name-dialog #work-display-name-savedata .savedata-result > .savedata-preview { inline-size: 120px; }
+#release-dialog.is-import-review .release-metadata-card > .dlsite-result-cover { inline-size: 132px; }
+/* 2026-11-30 23:50: 更大胆的封面与候选卡 */
+#release-hero-cover { inline-size: clamp(220px, 42%, 300px); }
+#release-hero-cover .bc-release-cover { border-radius: 12px; }
+#release-hero-cover img { max-block-size: 380px; }
+
+.release-metadata-card > .dlsite-result-cover,
+.savedata-result > .dlsite-result-cover { align-self: start; block-size: auto; aspect-ratio: auto; }
+.release-metadata-card > .dlsite-result-cover img,
+.savedata-result > .dlsite-result-cover img { block-size: 100%; object-fit: contain; }
+#release-dialog .release-metadata-card > .dlsite-result-cover { inline-size: clamp(220px, 24vw, 300px); }
+.savedata-result > .savedata-preview { inline-size: clamp(190px, 22vw, 260px); }
+.release-metadata-card > .dlsite-result-body h4 { font-size: 1.12rem; }
+.release-metadata-card > .dlsite-result-body .meta { font-size: .92rem; }
+.savedata-result > .dlsite-result-body h4 { font-size: 1.05rem; }
+
+.home-inspector-art-zoom { cursor: zoom-in; border-radius: 10px; }
+.home-inspector-art-zoom:focus-visible { outline: 2px solid var(--bd-accent, #ffd37c); outline-offset: 3px; }
+.home-inspector-art-zoom .cover-image { border-radius: 10px; }
+/* 2026-12-01 00:05: 随机游戏与重复“并非重复” */
+#random-wall .home-cover-tile { cursor: pointer; }
+#view-random .home-browse-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#random-count { inline-size: 5.5rem; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--bd-control-line, #70667b); background: var(--bd-canvas, #15141b); color: var(--bd-text, #f5f0f4); }
+.dup-ignored { margin-block-start: 14px; }
+.dup-ignored > summary { cursor: pointer; color: var(--muted); }
+.dup-ignored-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+.dup-ignore { margin-block-start: 8px; }
+/* 2026-12-01 00:20: 预览图可点开大图；候选卡头部来源链接贴右 */
+.image-zoomable { cursor: zoom-in; }
+.image-zoomable > img { pointer-events: none; }
+.image-zoomable:focus-visible { outline: 2px solid var(--bd-accent, #ffd37c); outline-offset: 3px; }
+.candidate-top { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.candidate-top .release-metadata-labels { margin: 0; }
+.candidate-top .dlsite-result-link { margin: 0; }
+.release-metadata-card > .dlsite-result-body h4 { font-size: 1.2rem; }
+.savedata-result > .dlsite-result-body h4 { font-size: 1.1rem; }
+.release-metadata-card > .dlsite-result-body .meta,
+.savedata-result > .dlsite-result-body .meta { font-size: .95rem; }
+/* 2026-12-01 08:45: 历史资料审核内嵌到主界面（左侧导航 + 内容区），不再是独立整页 */
+#view-batch .batch-embed-host { min-block-size: 360px; }
+#view-batch .batch-page { inline-size: 100%; }
+#view-batch .batch-page .wrap { width: 100%; }
+#view-batch .batch-page .intro[hidden] { display: none !important; }
+/* 内嵌模式不提供会跳回独立页面的链接 */
+#view-batch .live-links a[href*="metadata-batch.html"] { display: none; }
+/* 2026-12-01 P1：详情/重命名里的“游戏资料查找 → 全CG存档查找”统一为两阶段面板 */
+#work-display-name-metadata-heading::before,
+#work-display-name-savedata-heading::before { color: var(--bd-accent); margin-inline-end: 5px; }
+#work-display-name-metadata-heading::before { content: '①'; }
+#work-display-name-savedata-heading::before { content: '②'; }
+#work-display-name-metadata, #work-display-name-savedata {
+  outline: 1px solid var(--bd-line); outline-offset: 8px; border-radius: 8px;
+}
+.lookup-panel { display: grid; gap: 8px; }
+.lookup-panel > .help { margin: 0; }
+.lookup-panel textarea { inline-size: 100%; box-sizing: border-box; }
+.lookup-panel .release-metadata-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0; }
+.lookup-panel .lookup-basis { color: var(--bd-accent); font-size: .85rem; }
+.lookup-panel .dlsite-results { display: grid; gap: 8px; }

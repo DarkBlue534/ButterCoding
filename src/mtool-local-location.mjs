@@ -158,12 +158,7 @@ export function createMtoolLocalLocation({ directory, fallbackExe, pick = pickFo
     }
     return {configured:true, ok:true, ...layout, problem:null};
   }
-  return {status, clear() {
-    try { unlinkSync(file); } catch (error) {
-      if (error?.code !== 'ENOENT') throw problem('无法清除已保存的 MTool 目录。', 'MTOOL_LOCATION_CLEAR', 500);
-    }
-    return status();
-  }, async choose() {
+  return {status, async choose() {
     if (picking) throw problem('已有 MTool 目录选择器打开，请先完成选择。', 'MTOOL_LOCATION_BUSY');
     picking = true;
     try {

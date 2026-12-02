@@ -525,12 +525,8 @@ export function createDesktopActions(db, { enabled = false, platform = process.p
       throw error('已选择的本机 MTool 安装目录无效或已移动，请重新选择 MTool 安装目录。', 409, 'DESKTOP_MTOOL_RUNTIME');
     }
     const exe = location?.ok ? location.exe : mtoolExe;
-    if (!location?.ok && !exe) {
-      // 首次使用且没有可用目录：界面据此给出下载/选择/暂不使用，不直接报失败。
-      throw error('还没有可用的本机 MTool，请先选择 MTool 解压目录，或改用普通启动。', 409, 'DESKTOP_MTOOL_NOT_CONFIGURED');
-    }
     if (win32.extname(exe ?? '').toLowerCase() !== '.exe') {
-      throw error('未配置本机 MTool.exe，请安装 MTool 或改用手动选择。', 409, 'DESKTOP_MTOOL_NOT_CONFIGURED');
+      throw error('未配置本机 MTool.exe，请安装 MTool 或改用手动选择。', 409, 'DESKTOP_MTOOL_RUNTIME');
     }
     try {
       const file = checkedAbsolute(exe, true, filesystem);

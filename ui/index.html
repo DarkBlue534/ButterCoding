@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="/butter-workspaces.css">
   <link rel="stylesheet" href="/butter-detail.css">
   <script src="/app.js" type="module"></script>
+  <link rel="stylesheet" href="/first-run.css">
+  <link rel="stylesheet" href="/release-settings.css">
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -26,16 +28,19 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M3 11 12 3l9 8M5 10v10h5v-6h4v6h5V10"/></svg>
           <span>首页</span>
         </button>
-        <a class="nav-link nav-metadata" href="#new-game-metadata" data-view="metadata">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 4h14v16H5zM9 9h6m-6 4 2 2 4-4"/></svg>
-          <span>新游戏资料审核</span>
-        </a>
+        <button type="button" data-view="random">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 7h3c2 0 3 1 4 3s2 3 4 3h3M4 17h3c1.5 0 2.5-.6 3.4-1.8M17 7h3v3M17 11h3v3M9 7 7 5m2 14-2 2"/></svg>
+          <span>随机游戏</span>
+        </button>
+        <button type="button" data-view="center">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>
+          <span>游戏资料</span>
+        </button>
         <button type="button" data-view="library">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M3 4h6v16H3zM12 4h5l4 14.5-5 1.5zM3 8h6"/></svg>
           <span>已入库</span>
         </button>
-        <button type="button" data-view="groups">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z"/></svg>
+        <button type="button" data-view="groups">          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z"/></svg>
           <span>系列 / 合集</span>
         </button>
         <button type="button" data-view="stats">
@@ -48,14 +53,14 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3"/></svg>
           <span>导入/导出游戏</span>
         </button>
+        <button type="button" id="nav-recent-metadata">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h16v14H4zM8 9h8M8 13h8M8 17h5"/></svg>
+          <span>最近入库资料审核</span>
+        </button>
         <button type="button" data-view="duplicates">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M8 3h9l4 4v9M4 8v9a2 2 0 0 0 2 2h9M8 12h8M12 8v8"/></svg>
           <span>重复检测</span>
         </button>
-        <a hidden data-metadata-batch-link class="nav-link" href="/metadata-batch.html?report=legacy">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h16v14H4zM12 9h5m-5 6h5M7 9h1m-1 6h1"/></svg>
-          <span>历史资料审核报告</span>
-        </a>
         <button type="button" data-view="health">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M12 3 4 6v6c0 4.4 3.4 8.2 8 9 4.6-.8 8-4.6 8-9V6z"/><path d="m8.5 12 2.4 2.4 4.6-4.8"/></svg>
           <span>健康检查</span>
@@ -70,10 +75,6 @@
         <button type="button" data-view="intake">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h16v14H4zM8 9h8M8 13h5M16 16l2 2 3-4"/></svg>
           <span>归档预处理</span>
-        </button>
-        <button type="button" data-view="match">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M8 10.5h5M10.5 8v5"/></svg>
-          <span>DLsite 匹配</span><span id="nav-match" class="nav-count" hidden></span>
         </button>
         <button type="button" data-view="mtool">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 8h16m-4-4 4 4-4 4M20 16H4m4-4-4 4 4 4"/></svg>
@@ -98,10 +99,6 @@
         <button type="button" data-view="reports">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 11h6M9 15h6M9 19h4"/></svg>
           <span>验收报告</span>
-        </button>
-        <button type="button" id="open-settings">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M10.5 4h3l.5 2.4 2.2 1.3 2.3-.9 1.5 2.6-1.8 1.6v2.5l1.8 1.6-1.5 2.6-2.3-.9-2.2 1.3-.5 2.4h-3l-.5-2.4-2.2-1.3-2.3.9-1.5-2.6 1.8-1.6V11l-1.8-1.6 1.5-2.6 2.3.9 2.2-1.3z"/><circle cx="12" cy="12" r="2.6"/></svg>
-          <span>本机设置</span>
         </button>
         </details>
       </nav>
@@ -129,24 +126,14 @@
         <div><p class="eyebrow" id="page-eyebrow">我的游戏库</p><h1 id="page-heading" tabindex="-1">首页</h1><p id="page-description" class="intro">继续最近游玩的游戏，或者从新入库的作品里挑一款。</p></div>
       </header>
        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-      <section id="local-notice" class="local-notice" aria-labelledby="local-notice-title" hidden>
-        <div>
-          <strong id="local-notice-title">联网资料查询默认开启</strong>
-          <p>新入库的游戏会把清理后的公开标题（必要时加上作品编号）发送给 DLsite、Steam、VNDB、Bangumi；如果你自行配置了 Brave Search，也会使用它。不会上传游戏文件、目录路径或本地备注。可随时在「更多工具 → 本机设置」关闭。</p>
-        </div>
-        <div class="local-notice-actions">
-          <button type="button" id="local-notice-ack" class="button secondary compact">知道了</button>
-          <button type="button" id="local-notice-settings" class="button secondary compact">本机设置</button>
-        </div>
-      </section>
       <section id="loading" class="card startup" aria-label="加载状态"><strong id="loading-title">正在读取本地数据…</strong><p id="loading-description">请确认工作台由本地服务打开。</p></section>
       <noscript><p class="notice" data-kind="error">此工作台需要启用 JavaScript。</p></noscript>
 
       <div id="panels" hidden>
         <section id="view-home" aria-labelledby="page-heading">
           <div class="home-metadata-entry">
-            <div><strong>新游戏资料待审核</strong><p>核对新入库版本的外站候选；确认前不会改资料。</p></div>
-            <a class="button primary compact" href="#new-game-metadata" data-goto-view="metadata">新游戏资料审核 <span aria-hidden="true">↗</span></a>
+            <div><strong>游戏资料待处理</strong><p>批量查找、核对候选；无候选或低置信条目集中在资料中心处理。</p></div>
+            <a class="button primary compact" href="#center" data-goto-view="center">游戏资料 <span aria-hidden="true">↗</span></a>
           </div>
           <div class="home-browse-bar">
             <div class="home-scopes" role="group" aria-label="作品范围">
@@ -155,7 +142,7 @@
               <button type="button" data-home-scope="favorite" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg>收藏</button>
             </div>
             <div class="home-browse-tools">
-              <label class="home-sort"><span class="bc-sr">作品排序</span><select id="home-sort"><option value="cover">优先有封面</option><option value="addedDesc" selected>最近入库</option><option value="lastPlayed">最近启动</option><option value="releaseDateDesc">最新发售</option><option value="name">按名称</option></select></label>
+              <label class="home-sort"><span class="bc-sr">作品排序</span><select id="home-sort"><option value="cover">优先有封面</option><option value="addedDesc" selected>最近入库</option><option value="lastPlayed">最近启动</option><option value="firstPlayed">首次启动</option><option value="releaseDateDesc">最新发售</option><option value="name">按名称</option></select></label>
               <div id="home-sort-direction" class="sort-direction" role="group" aria-label="首页排序方向" aria-describedby="home-sort-note">
                 <button type="button" data-direction="forward" aria-pressed="true">正序</button><button type="button" data-direction="reverse" aria-pressed="false">倒序</button>
               </div>
@@ -182,6 +169,25 @@
           </div>
         </section>
 
+        <section id="view-random" hidden aria-labelledby="page-heading">
+          <div class="home-browse-bar">
+            <div class="home-browse-tools">
+              <label class="home-sort"><span>数量</span>
+                <input id="random-count" type="number" min="1" max="100" step="1" value="24" inputmode="numeric" aria-label="随机游戏数量">
+              </label>
+              <button type="button" class="button primary compact" id="random-roll">换一批</button>
+              <span id="random-note" class="sort-note"></span>
+            </div>
+          </div>
+          <div class="home-wall-layout" id="random-wall-layout">
+            <section class="home-wall" aria-labelledby="random-wall-title">
+              <div class="home-wall-header"><h2 id="random-wall-title">随机游戏</h2><span id="random-result-count" role="status"></span></div>
+              <div id="random-wall" class="home-wall-grid" role="group" aria-label="随机游戏封面：点击选中，双击或回车打开详情"></div>
+              <div id="random-empty" class="home-wall-empty" hidden></div>
+            </section>
+            <aside id="random-inspector" class="home-inspector" aria-label="选中游戏" hidden></aside>
+          </div>
+        </section>
         <section id="view-review" hidden aria-labelledby="page-heading">
           <dl class="metrics" aria-label="候选与已入库统计">
             <div class="metric metric-primary"><dt><span class="status-dot pending"></span>待复核</dt><dd id="count-pending">—</dd></div>
@@ -262,16 +268,61 @@
           </section>
         </section>
 
-        <section id="view-metadata" hidden aria-labelledby="page-heading">
-          <section class="card" id="import-metadata-queue" aria-labelledby="import-metadata-title">
-            <div class="card-head"><div><h2 id="import-metadata-title" tabindex="-1">待审核版本</h2><p>只有你选定来源、勾选字段并确认后才会应用。离开本页后仍可继续审核。</p></div></div>
-            <p id="import-metadata-feedback" class="help" role="status"></p>
-            <div id="import-metadata-results" class="import-results"></div>
-            <div class="form-actions">
-              <a id="import-metadata-batch-link" href="/metadata-batch.html" class="button secondary compact" hidden>批量查询资料</a>
-              <button type="button" id="import-metadata-refresh" class="button secondary compact">刷新审核列表</button>
-              <button type="button" id="import-metadata-latest" class="button secondary compact" hidden>最新记录</button>
-              <button type="button" id="import-metadata-more" class="button secondary compact" hidden>更早记录</button>
+        <section id="view-center" hidden aria-labelledby="page-heading">
+          <section class="card" aria-labelledby="center-title">
+            <div class="card-head"><div><h2 id="center-title">游戏资料</h2><p>按“标题 + 封面”判断是否完成；缺封面不能完成，仅缺制作方时标记“需补全”。</p></div><span id="center-summary" class="result-count" role="status"></span></div>
+            <div id="center-tabs" class="center-tabs" role="tablist" aria-label="资料范围">
+              <button type="button" class="button secondary compact" data-center-scope="recent" aria-pressed="false">最近入库</button>
+              <button type="button" class="button secondary compact" data-center-scope="inbox" aria-pressed="true">待处理</button>
+              <button type="button" class="button secondary compact" data-center-scope="enrich" aria-pressed="false">可补全</button>
+              <button type="button" class="button secondary compact" data-center-scope="history" aria-pressed="false">全部记录</button>
+              <button type="button" class="button secondary compact" data-center-scope="postponed" aria-pressed="false">暂不处理</button>
+              <button type="button" class="button secondary compact" data-center-scope="hidden" aria-pressed="false">回收站</button>
+            </div>
+            <div id="center-buckets" class="center-buckets" role="group" aria-label="待处理筛选" hidden></div>
+            <div id="center-select-tools" class="center-select-tools" role="group" aria-label="选择条目">
+              <span id="center-select-count" class="help">已选 0 条</span>
+              <button type="button" id="center-select-all" class="button secondary compact">全选</button>
+              <button type="button" id="center-select-none" class="button secondary compact">全不选</button>
+              <button type="button" id="center-select-invert" class="button secondary compact">反选</button>
+            </div>
+            <div id="center-recent-filter-field" class="center-recent-filter" hidden>
+              <label class="field"><span>最近入库范围</span>
+                <select id="center-recent-filter">
+                  <option value="batch">本次导入批次</option>
+                  <option value="7">最近 7 天</option>
+                  <option value="14">最近 14 天</option>
+                  <option value="30">最近 30 天</option>
+                  <option value="review">上次审核之后</option>
+                </select>
+              </label>
+              <p id="center-recent-note" class="help"></p>
+            </div>
+            <div id="center-manual" class="center-section" hidden>
+              <h3>需人工处理 <span id="center-manual-count"></span></h3>
+              <p class="help">没有可用候选、只有低置信候选、查询失败或缺少标题/封面的作品；可打开版本详情手动查找或补字段。</p>
+              <div id="center-manual-list" class="center-list"></div>
+            </div>
+            <div id="center-section" class="center-section">
+              <h3 id="center-section-title">待处理</h3>
+              <div id="center-list" class="center-list"></div>
+            </div>
+            <p id="center-empty" class="empty" hidden>这个范围里没有作品。</p>
+            <nav id="center-pager" class="pager" aria-label="资料分页">
+              <button type="button" class="button secondary compact" data-page="prev">上一页</button>
+              <span data-page="label" aria-live="polite"></span>
+              <button type="button" class="button secondary compact" data-page="next">下一页</button>
+            </nav>
+            <div id="center-batch" class="center-batch" hidden>
+              <span id="center-batch-count" class="help"></span>
+              <button type="button" id="center-batch-lookup" class="button primary compact" disabled>批量查找资料</button>
+              <button type="button" id="center-batch-apply" class="button secondary compact" disabled>批量应用高置信资料</button>
+              <button type="button" id="center-batch-review" class="button secondary compact" disabled>批量核对…</button>
+              <button type="button" id="center-batch-maker" class="button secondary compact" disabled hidden>批量补制作方</button>
+              <button type="button" id="center-batch-postpone" class="button secondary compact" disabled>批量暂不处理</button>
+              <button type="button" id="center-batch-delete" class="button danger quiet compact" disabled>批量删除</button>
+              <button type="button" id="center-batch-restore" class="button secondary compact" disabled hidden>批量恢复</button>
+              <button type="button" id="center-batch-clear" class="button secondary compact">清空选择</button>
             </div>
           </section>
         </section>
@@ -316,21 +367,6 @@
           </div>
         </section>
 
-        <section id="view-match" hidden aria-labelledby="page-heading">
-          <section class="card" aria-labelledby="match-list-title">
-            <div class="card-head"><div><h2 id="match-list-title">DLsite 候选处理</h2><p>批量自动匹配结果：应用前请核对本地封面/名称与 DLsite 候选；应用只补空缺字段、标签和封面。</p></div><span id="match-results" class="result-count" aria-live="polite"></span></div>
-            <div class="filters match-filters">
-              <label class="field search-field"><span>搜索作品</span><input id="match-query" type="search" placeholder="作品名、RJ、社团…" autocomplete="off"></label>
-              <label class="field"><span>匹配状态</span><select id="match-status"><option value="">全部</option><option value="matched">matched</option><option value="review">review</option><option value="no_match">no_match</option><option value="done">已处理</option><option value="pending">未处理</option></select></label>
-              <button type="button" id="match-reload" class="button secondary compact">刷新报告</button>
-            </div>
-            <div class="match-list-head"><span>作品 / 候选</span><span>操作</span></div>
-            <div id="match-rows" class="match-rows"></div>
-            <div id="match-empty" class="empty" hidden><strong>报告为空或没有匹配项</strong><p>先在管理页运行批量自动匹配。</p></div>
-            <div id="match-pager" class="pager" aria-label="匹配候选翻页"><button type="button" class="button secondary compact" data-page="prev">上一页</button><span data-page="label" aria-live="polite"></span><button type="button" class="button secondary compact" data-page="next">下一页</button></div>
-          </section>
-        </section>
-
         <section id="view-library" hidden aria-labelledby="page-heading">
           <div id="recent-releases" class="history-strip recent-strip" aria-label="最近浏览" hidden>
             <span class="history-label">最近浏览</span>
@@ -344,7 +380,7 @@
                 <button type="button" class="view-tab" data-layout="coverwall">网格</button>
                 <button type="button" class="view-tab" data-layout="versions">列表</button>
               </div>
-               <div class="library-toolbar-extra"><label class="field"><span>排序</span><select id="library-sort"><option value="default">默认顺序</option><option value="lastPlayed">最近启动</option><option value="launchCount">启动次数</option><option value="seconds">累计时长</option><option value="addedDesc">最近入库</option><option value="addedAsc">最早入库</option><option value="releaseDateDesc">发售日 新→旧</option><option value="releaseDateAsc">发售日 旧→新</option><option value="name">中文名</option><option value="nameJp">日文名</option><option value="rj">RJ 番号</option><option value="circle">社团</option><option value="status">版本状态</option><option value="category">分类</option><option value="engine">引擎</option><option value="favorite">收藏优先</option><option value="rating">评分高→低</option><option value="manual">手动顺序</option><option value="random">随机</option></select></label><div id="library-sort-direction" class="sort-direction" role="group" aria-label="已入库排序方向" aria-description="正序沿用所选规则；倒序反转全部排序，包括并列项和未记录时间的条目。手动顺序与随机不适用。"><button type="button" data-direction="forward" aria-pressed="true">正序</button><button type="button" data-direction="reverse" aria-pressed="false">倒序</button></div></div>
+               <div class="library-toolbar-extra"><label class="field"><span>排序</span><select id="library-sort"><option value="default">默认顺序</option><option value="lastPlayed">最近启动</option><option value="firstPlayed">首次启动</option><option value="launchCount">启动次数</option><option value="seconds">累计时长</option><option value="addedDesc">最近入库</option><option value="addedAsc">最早入库</option><option value="releaseDateDesc">发售日 新→旧</option><option value="releaseDateAsc">发售日 旧→新</option><option value="name">中文名</option><option value="nameJp">日文名</option><option value="rj">RJ 番号</option><option value="circle">社团</option><option value="status">版本状态</option><option value="category">分类</option><option value="engine">引擎</option><option value="favorite">收藏优先</option><option value="rating">评分高→低</option><option value="manual">手动顺序</option><option value="random">随机</option></select></label><div id="library-sort-direction" class="sort-direction" role="group" aria-label="已入库排序方向" aria-description="正序沿用所选规则；倒序反转全部排序，包括并列项和未记录时间的条目。手动顺序与随机不适用。"><button type="button" data-direction="forward" aria-pressed="true">正序</button><button type="button" data-direction="reverse" aria-pressed="false">倒序</button></div></div>
                <span id="library-view-hint" class="bc-sr"></span>
              </div>
              <details id="library-filter-panel" class="library-filter-panel">
@@ -370,8 +406,7 @@
               <div class="batch-summary"><strong id="batch-count" aria-live="polite">已选 0 条</strong><p>勾选可跨页保留；筛选变化后只保留仍匹配的条目。标签按作品生效，同一作品的多个版本只请求一次。</p></div>
               <label class="field"><span>批量设置为</span><select id="batch-status" required></select></label>
               <button type="submit" id="batch-submit" class="button primary" disabled>应用状态</button>
-              <label class="field batch-tag-field"><span>批量标签</span><input id="batch-tag" type="text" maxlength="40" list="batch-tag-options" autocomplete="off" placeholder="输入或选择标签"></label>
-              <datalist id="batch-tag-options"></datalist>
+              <div class="field batch-tag-field"><span>批量标签</span><div id="batch-tag-picker"></div></div>
               <button type="button" id="batch-tag-add" class="button secondary" disabled>添加标签</button>
               <button type="button" id="batch-tag-remove" class="button secondary" disabled>移除标签</button>
               <button type="button" id="batch-clear" class="button secondary" disabled>取消勾选</button>
@@ -483,7 +518,7 @@
               <div><h2 id="migrate-flatten-title">扁平化迁移</h2><p>把分类目录里的游戏移动到一个平铺大库根；分类只保留在数据库。计划只读，预览为 dry-run；确认执行会移动真实目录并按需建立旧路径 junction。</p></div>
             </div>
             <div class="migrate-controls">
-              <label class="field migrate-gamelib-field"><span>目标库根（必须填写或确认一个 Windows 盘符绝对路径）</span><input id="flatten-target" type="text" autocomplete="off" placeholder="例如 E:\Games"></label>
+              <label class="field migrate-gamelib-field"><span>目标库根（必须填写或确认一个 Windows 盘符绝对路径）</span><input id="flatten-target" type="text" autocomplete="off" placeholder="例如 D:\GameLibrary"></label>
               <label class="check-row"><input id="flatten-keep-junctions" type="checkbox" checked><span>旧路径保留 junction（过渡期可继续从旧位置打开）</span></label>
               <div class="migrate-buttons">
                 <button type="button" id="flatten-plan" class="button secondary">加载计划</button>
@@ -630,16 +665,6 @@
                 <button type="button" class="button secondary compact" data-goto-view="options">翻译状态选项</button>
                 <button type="button" class="button secondary compact" data-goto-view="reports">验收报告</button>
               </div>
-            </section>
-            <section class="card manage-wide" aria-labelledby="manage-auto-match-title">
-              <div class="card-head"><div><h2 id="manage-auto-match-title">批量 DLsite 自动匹配</h2><p>对所有缺少 RJ 的已入库作品：现有名称 + Bangumi 日文名 → DLsite 候选。默认只生成报告，不自动改库；请人工确认后逐条应用。</p></div><span id="auto-match-status" class="result-count" aria-live="polite">—</span></div>
-              <div class="maintenance-actions">
-                <button type="button" id="auto-match-start" class="button primary">开始批量匹配</button>
-                <button type="button" id="auto-match-refresh" class="button secondary compact">刷新报告</button>
-              </div>
-              <div id="auto-match-summary" class="backup-result" role="status" aria-live="polite" hidden></div>
-              <div id="auto-match-results" class="auto-match-results"></div>
-              <p class="help">报告文件：<code>platform/out/auto-match-report.json/.md</code>；需要日本节点，遇到区域限制会停止并提示。批量任务可用 <code>--apply-high</code> 另行执行。</p>
             </section>
             <section class="card" aria-labelledby="manage-tags-title">
               <div class="card-head"><div><h2 id="manage-tags-title">标签</h2><p>标签挂在作品上，同一作品的多个版本共享；内置标签不能删除。</p></div><span id="tags-count" class="result-count" aria-live="polite">—</span></div>
@@ -934,18 +959,7 @@
     </div>
     <div id="launch-mtool-location" hidden>
       <p class="meta" id="launch-mtool-location-state" role="status"></p>
-      <div class="form-actions">
-        <button type="button" id="launch-mtool-location-pick" class="button secondary compact desktop-action">选择/更换本机 MTool 目录</button>
-        <button type="button" id="launch-mtool-location-clear" class="button secondary compact desktop-action" hidden>清除已保存目录</button>
-      </div>
-      <div id="launch-mtool-first" class="mtool-first" hidden>
-        <p>还没有可用的本机 MTool。这不是必须的：不配置也可以只用普通启动。</p>
-        <div class="form-actions">
-          <a id="launch-mtool-download" class="button secondary compact" href="https://trs.mtool.app/release.php?lang=chs" target="_blank" rel="noopener noreferrer">去官方下载</a>
-          <button type="button" id="launch-mtool-first-pick" class="button primary compact desktop-action">选择解压目录</button>
-          <button type="button" id="launch-mtool-first-skip" class="button secondary compact">暂不使用</button>
-        </div>
-      </div>
+      <button type="button" id="launch-mtool-location-pick" class="button secondary compact desktop-action">选择/更换本机 MTool 目录</button>
     </div>
     <div class="form-actions"><button type="button" id="launch-method-cancel" class="button secondary" autofocus>关闭</button></div>
   </dialog>
@@ -956,7 +970,8 @@
           <div id="release-hero-cover" hidden></div>
           <div class="bc-release-title-group">
             <p id="release-review-context" hidden></p>
-            <h2 id="release-title" tabindex="-1" autofocus></h2>
+            <h2 id="release-title"></h2>
+            <button id="release-edit-detail-name" type="button" class="button secondary compact work-display-name-edit" aria-haspopup="dialog" aria-label="重命名封面／列表名与详情标题" hidden>重命名</button>
           </div>
         </div>
         <div id="release-detail-actions" class="form-actions release-detail-actions"></div>
@@ -967,11 +982,23 @@
         <label id="release-version-field" class="field"><span>选择要查看的版本</span><select id="release-version"></select></label>
         <div id="release-flags" class="release-flags"></div>
         <div id="release-tags" class="release-tags" aria-label="作品标签"></div>
+        <div id="release-tags-editor" class="release-tags-editor">
+          <button type="button" id="release-tags-edit" class="button secondary compact">编辑标签</button>
+          <div id="release-tags-picker" hidden></div>
+          <div id="release-tags-editor-actions" class="form-actions" hidden>
+            <button type="button" id="release-tags-save" class="button primary compact">保存标签</button>
+            <button type="button" id="release-tags-cancel" class="button secondary compact">取消</button>
+          </div>
+        </div>
         <details class="bc-release-fold" id="release-facts-fold">
           <summary>版本信息</summary>
           <div class="bc-release-fold-content">
             <dl id="release-details" class="detail-list"></dl>
           </div>
+        </details>
+        <details class="bc-release-fold" id="release-cover-fold">
+          <summary>封面管理</summary>
+          <div id="release-cover-management" class="bc-release-fold-content"></div>
         </details>
         <details class="bc-release-fold" id="release-metadata-fold">
           <summary>联网查找作品资料</summary>
@@ -1009,6 +1036,82 @@
       </div>
     </div>
   </dialog>
+  <dialog id="work-display-name-dialog" class="decision-dialog" aria-labelledby="work-display-name-title" aria-describedby="work-display-name-help">
+    <form id="work-display-name-form">
+      <div class="work-display-name-head">
+        <h2 id="work-display-name-title">重命名</h2>
+        <button type="button" id="work-display-name-close" class="work-display-name-close" aria-label="关闭">×</button>
+      </div>
+      <p id="work-display-name-help" class="help"></p>
+      <section class="work-display-name-field" aria-labelledby="work-display-name-cover-image-heading">
+        <h3 id="work-display-name-cover-image-heading">封面图片</h3>
+        <div id="work-display-name-cover-body"></div>
+      </section>
+      <section class="work-display-name-field" aria-labelledby="work-display-name-cover-heading">
+        <h3 id="work-display-name-cover-heading">封面／列表名</h3>
+        <label class="field"><span>自定义封面／列表名</span><input id="work-display-name-cover-input" type="text" maxlength="200" autocomplete="off"></label>
+        <p id="work-display-name-cover-preview" class="meta"></p>
+        <p id="work-display-name-cover-error" class="form-feedback error" role="alert" hidden></p>
+        <div class="form-actions work-display-name-actions">
+          <button type="button" id="work-display-name-cover-clear" class="button secondary">恢复自动名称</button>
+          <button type="button" id="work-display-name-cover-save" class="button primary">保存封面／列表名</button>
+        </div>
+      </section>
+      <section class="work-display-name-field" aria-labelledby="work-display-name-detail-heading">
+        <h3 id="work-display-name-detail-heading">详情标题</h3>
+        <label class="field"><span>自定义详情标题</span><input id="work-display-name-detail-input" type="text" maxlength="200" autocomplete="off"></label>
+        <p id="work-display-name-detail-preview" class="meta"></p>
+        <p id="work-display-name-detail-error" class="form-feedback error" role="alert" hidden></p>
+        <div class="form-actions work-display-name-actions">
+          <button type="button" id="work-display-name-detail-clear" class="button secondary">恢复自动名称</button>
+          <button type="button" id="work-display-name-detail-save" class="button primary">保存详情标题</button>
+        </div>
+      </section>
+      <section class="work-display-name-field" aria-labelledby="work-display-name-metadata-heading">
+        <h3 id="work-display-name-metadata-heading">联网搜索游戏信息</h3>
+        <div id="work-display-name-metadata"></div>
+      </section>
+      <section class="work-display-name-field" aria-labelledby="work-display-name-savedata-heading">
+        <h3 id="work-display-name-savedata-heading">查找全CG存档</h3>
+        <div id="work-display-name-savedata"></div>
+      </section>
+      <p id="work-display-name-status" class="form-feedback" role="status" hidden></p>
+    </form>
+  </dialog>
+  <dialog id="center-manual-dialog" class="decision-dialog" aria-labelledby="center-manual-title">
+    <form id="center-manual-form">
+      <h2 id="center-manual-title">人工补充资料</h2>
+      <p id="center-manual-note" class="help"></p>
+      <label class="field"><span>制作方</span><input id="center-manual-maker" type="text" maxlength="120" autocomplete="off"></label>
+      <label class="field"><span>发售日</span><input id="center-manual-release-date" type="date"></label>
+      <label class="field"><span>中文名</span><input id="center-manual-title-cn" type="text" maxlength="200" autocomplete="off"></label>
+      <label class="field"><span>别名</span><input id="center-manual-alias" type="text" maxlength="500" autocomplete="off"></label>
+      <label class="field"><span>简介</span><textarea id="center-manual-description" rows="4" maxlength="4000"></textarea></label>
+      <div class="field"><span>标签</span><div id="center-manual-tag-picker"></div></div>
+      <p id="center-manual-feedback" class="form-feedback" role="status" hidden></p>
+      <div class="form-actions">
+        <button type="button" id="center-manual-cancel" class="button secondary">取消</button>
+        <button type="submit" id="center-manual-save" class="button primary">保存人工资料</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="center-review-dialog" class="decision-dialog center-review-dialog" aria-labelledby="center-review-title">
+    <h2 id="center-review-title">批量核对候选</h2>
+    <p id="center-review-summary" class="help"></p>
+    <div id="center-review-list" class="center-review-list"></div>
+    <p id="center-review-feedback" class="form-feedback" role="status" hidden></p>
+    <div class="form-actions">
+      <button type="button" id="center-review-cancel" class="button secondary">取消</button>
+      <button type="button" id="center-review-apply" class="button primary" disabled>应用所选资料</button>
+    </div>
+  </dialog>
+  <dialog id="savedata-dialog" class="decision-dialog savedata-dialog" aria-labelledby="savedata-title">
+    <div class="work-display-name-head">
+      <h2 id="savedata-title">查找全CG存档</h2>
+      <button type="button" id="savedata-close" class="work-display-name-close" aria-label="关闭">×</button>
+    </div>
+    <div id="savedata-body"></div>
+  </dialog>
   <dialog id="cover-lightbox" class="cover-lightbox" aria-labelledby="cover-lightbox-title">
     <button type="button" id="cover-lightbox-close" class="cover-lightbox-close" aria-label="关闭大图">×</button>
     <img id="cover-lightbox-image" alt="">
@@ -1025,28 +1128,9 @@
       <div class="form-actions"><button type="button" id="decision-cancel" class="button secondary" autofocus>取消</button><button type="submit" id="decision-confirm" class="button primary"></button></div>
     </form>
   </dialog>
-  <dialog id="settings-dialog" class="decision-dialog settings-dialog" aria-labelledby="settings-title">
-    <h2 id="settings-title">本机设置</h2>
-    <p class="muted">保存在你的用户目录，不写游戏库，也不随程序目录移动；修改后立即生效，无需重启。</p>
-    <section class="settings-section" aria-labelledby="settings-mtool-title">
-      <h3 id="settings-mtool-title">本机 MTool</h3>
-      <p id="settings-mtool-state" class="settings-state">未配置</p>
-      <p class="help">可选：将已登记的游戏 EXE 交给本机 MTool。请选择解压后能看到「点我打开工具.bat」（或英文入口）和 Tool 子目录的那一层。平台不下载、不运行、不修改 MTool，也不执行游戏目录里的 MTool 脚本。</p>
-      <div class="form-actions">
-        <a class="button secondary" href="https://trs.mtool.app/release.php?lang=chs" target="_blank" rel="noopener noreferrer">去官方下载</a>
-        <button type="button" id="settings-mtool-pick" class="button primary desktop-action">选择解压目录</button>
-        <button type="button" id="settings-mtool-clear" class="button secondary desktop-action">清除</button>
-      </div>
-      <p id="settings-mtool-feedback" class="form-feedback" role="status" hidden></p>
-    </section>
-    <section class="settings-section" aria-labelledby="settings-network-title">
-      <h3 id="settings-network-title">联网资料查询</h3>
-      <p class="help">开启后，新入库的游戏会向 DLsite、Steam、VNDB、Bangumi 发送清理后的公开标题（必要时发送作品编号）；如果你自行配置了 Brave Search，也会使用它。不会发送目录、路径、游戏文件或本地备注。关闭后不会发出任何资料查询，手动入库、审核和启动都不受影响。</p>
-      <label class="field checkbox-field"><input id="settings-network" type="checkbox"><span>允许联网查询资料</span></label>
-      <p id="settings-network-feedback" class="form-feedback" role="status" hidden></p>
-    </section>
-    <div class="form-actions"><button type="button" class="button secondary" data-close-settings autofocus>关闭</button></div>
-  </dialog>
+  <script type="module" src="/first-run.js"></script>
+  <script type="module" src="/release-settings.js"></script>
 </body>
 </html>
+
 

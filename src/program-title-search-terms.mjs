@@ -38,15 +38,17 @@ export function searchTitle(value, { tyrano = false } = {}) {
   return searchableIdentity(raw, tyrano);
 }
 
-const releaseVersion = String.raw`(?:[oO]?v(?:er(?:sion)?)?\.?\s*\d+(?:\.\d+)+(?:[a-z\d]+)?(?:[._+-][a-z\d]+)*(?:\s+(?:hotfix|beta|alpha|rc|build)\s*\d*)?(?:修正版|更新版|版)?|\d+(?:\.\d+)+版|製品版|正式版)`;
+const releaseVersion = String.raw`(?:[oO]?v(?:er(?:sion)?)?\.?\s*\d+(?:\.\d+)+(?:[a-z\d]+)?(?:[._+-][a-z\d]+)*(?:\s+(?:hotfix|beta|alpha|rc|build)\s*\d*)?(?:修正版|更新版|版)?|\d+(?:\.\d+)+版|[Bb]uild[.\s_#-]?\d{3,}|製品版|正式版|更新版|修正版)`;
 const packageLabel = String.raw`(?:(?:AI|人工|民间|民間|官方|简体|簡體|繁体|繁體|完全|完整|精校|内嵌|內嵌|高质量|高質量)\s*)*(?:官方中文(?:版)?|官中|中文(?:版|化)|[汉漢]化|[机機]翻|[机機]譯|步兵|[无無][码碼]|存[档檔]|全\s*CG|破解|完全版|完整版|通常版|限定版|体験版|试玩版)(?:\s*(?:版|补丁|補丁|整合版|修正版|补全|補全|合集|包|[组組]))?`;
 const trailer = String.raw`(?:\b(?:https?|ftp|magnet|file)\s*:|\bwww\.|\b(?:[a-z\d-]+\.)+(?:com|org|net|cn|io|jp|me|gg|xyz|top|link|online|info|cc)(?![a-z\d.-])|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|(?<!\w)@[\p{L}\d_]|(?:[百佰]度云|度[盘盤]|[网網][盘盤]|夸克(?:云|[盘盤])|阿里云[盘盤]|迅雷(?:云|快)[盘盤]|提取[码碼]|取件[码碼]|解[压壓](?:[码碼]|密[码碼])|密[码碼]\s*[:=]|[下][载載](?:[点點]|地址|链接|鏈接|鏈結|站|口令)?|联系(?:方式|我们)?|聯繫(?:方式|我們)?|微信(?:[号號])?|公众号|公眾號|微[博訊讯]|[请請][关關]注|加群|入群|更多[资資]源|[资資]源(?:发布|發佈|分享)|[发發]布(?:者|站)|社[团團]\s*[:=])|\b(?:qq(?:\s*[群号號])?|discord|telegram|wechat|e-?mail|tel|contact|password|passwd|pwd|token|key)\s*[:=]|\b(?:qq(?:\s*[群号號])?|tg)\s*\d{4,}|\b(?:contact\s+(?:me|us)|translated\s+by|translation\s+by|TL\s*:)|フキダシスキップ\s*:|\[\s*F4\s*\]|无奈ovo)`;
 const hasTrailer = new RegExp(trailer, 'iu');
 const labelledCredit = /(?:[汉漢]化|翻[译譯]|社[团團])[组組]?\s*(?:[:=]|(?:by|制作|製作)\s+)/iu;
 const groupLabel = /(?:[汉漢]化|翻[译譯]|字幕)[组組]|社[团團](?:出品|制作|製作|发布|發佈|(?=\s*(?:$|[|_:+~—–-])))/iu;
 const nakedVersion = String.raw`\d+\.\d{2,}(?:\.\d+)*(?:[a-z]\d*)?`;
+// A calendar date used as a version tail (2026.11.30, 2026-11-30, 2026/11/30).
+const dateVersion = String.raw`\d{4}[._/-]\d{1,2}[._/-]\d{1,2}`;
 const annotationLabel = new RegExp(`^(?:${releaseVersion}|${nakedVersion}|${packageLabel})(?=$|[\\s:;,+/]|${packageLabel})`, 'iu');
-const trailingVersion = new RegExp(`(?:^|[\\s_|+—–-])${nakedVersion}$`, 'iu');
+const trailingVersion = new RegExp(`(?:^|[\\s_|+—–-])(?:${nakedVersion}|${dateVersion})$`, 'iu');
 const packages = new RegExp(`(?:^|(?<=[\\s_|+~:!?;,—–/-]))${packageLabel}(?=$|[\\s_|+~:!?;,—–/-])|${packageLabel}$`, 'giu');
 const versions = new RegExp(`(?:(?<![a-z0-9])|(?=v))${releaseVersion}(?![a-z0-9])`, 'giu');
 const bracketed = /\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】|「[^「」]*」|『[^『』]*』|\{[^{}]*\}/gu;

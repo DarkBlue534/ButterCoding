@@ -4,10 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 const platform = fileURLToPath(new URL('../', import.meta.url));
 const defaults = {
-  // 对账输入都来自用户自己的 MTool 安装与本地扫描；需要显式传入，不设隐藏默认路径。
-  lib: null,
-  archive: null,
-  scan: null,
+  lib: 'D:/MTool/Tool/gameLib',
+  archive: path.join(platform, '../state/archived_games.json'),
+  scan: path.join(platform, 'out/scan-report.json'),
 };
 const parseJson = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -177,8 +176,6 @@ function scopedPathState(exe) {
 
 export function buildAudit({ lib = defaults.lib, archive = defaults.archive, scan = defaults.scan,
   includeSeedMetadata = false, probeOnlyInsideRoot = false, probe = probeOnlyInsideRoot ? scopedPathState : pathState } = {}) {
-  if (!lib) throw new Error('MTool 对账需要 gameLib 目录（--lib）');
-  if (!scan) throw new Error('MTool 对账需要扫描报告（--scan）');
   const archived = readReport(archive, 'archive');
   const scanned = readReport(scan, 'scan');
   const root = normalizeWinPath(scanned.root);

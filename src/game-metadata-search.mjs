@@ -1,4 +1,4 @@
-// Interactive discovery only. A confirmed storefront record is not proof of the installed edition.
+﻿// Interactive discovery only. A confirmed storefront record is not proof of the installed edition.
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { extractProgramTitles, groupProgramTitles, isStructuredGameTitle } from './program-title.mjs';
@@ -106,8 +106,9 @@ function termsOf(query, local = []) {
 function findRelease(db, releaseId) {
   if (!db || !Number.isSafeInteger(releaseId) || releaseId <= 0) throw fail('INVALID_RELEASE', 400);
   const row = db.prepare(`SELECT r.rel_path AS rel, r.exe_rel AS exeRel, r.engine, l.path AS root,
-    r.id AS releaseId, r.work_id AS workId
-    FROM release r JOIN library_root l ON l.id=r.library_root_id WHERE r.id=?
+    r.id AS releaseId, r.work_id AS workId, w.display_name AS displayName, w.title_jp AS titleJp,
+    w.title_cn_raw AS titleCnRaw, w.alias AS alias
+    FROM release r JOIN library_root l ON l.id=r.library_root_id JOIN work w ON w.id=r.work_id WHERE r.id=?
     AND NOT EXISTS (SELECT 1 FROM release_trash t WHERE t.release_id=r.id AND t.restored_at IS NULL)`).get(releaseId);
   if (!row) throw fail('RELEASE_NOT_FOUND', 404);
   return row;
@@ -189,38 +190,90 @@ const usefulAutoFragment = value => !/^(?:完全版|完整版|通常版|限定�
 const autoFragments = parts => parts.map(part => automaticSearchTitle(part, { tyrano: true })).filter(part => part && usefulAutoFragment(part));
 
 function autoTermsOf(titles) {
-  const full = titles.map(spacedTitle);
+  // Never send the authored full title as-is: strip versions, build numbers and package
+  // labels first. Titles that cannot be cleaned are not sent at all.
+  const cleaned = (Array.isArray(titles) ? titles : []).map(title => {
+    const value = spacedTitle(typeof title === 'string' ? title : '');
+    const term = automaticSearchTitle(value, { tyrano: true });
+    return term && { title: term, japanese: kana.test(term), chinese: !kana.test(term) && han.test(term) };
+  }).filter(Boolean);
+  if (!cleaned.length) return { ids: [], terms: [], matchTerms: [], fallback: null };
+  const [primary] = cleaned;
   const selected = new Map();
-  const add = (term) => {
-    if (term && selected.size < MAX_TERMS - 1 && !selected.has(titleKey(term))) selected.set(titleKey(term), term);
+  const add = (term, limit) => {
+    if (term && selected.size < limit && !selected.has(titleKey(term))) selected.set(titleKey(term), term);
   };
-  const parts = automaticTitleParts(full[0]).slice(1);
-  add(full[0]);
-  for (const fragment of autoFragments(parts)) add(spacedTitle(fragment));
-  add(full[1]);
-  // Keep the authored full title first. Reserve a spelling without structural punctuation
-  // for a clean miss, not as an extra identity reference or an input from a search result.
-  const withoutPunctuation = full[0]?.replace(/[^\p{L}\p{M}\p{N}\s]+/gu, ' ').replace(/\s+/gu, ' ').trim();
-  const fallback = withoutPunctuation && withoutPunctuation !== full[0] ? automaticSearchTitle(withoutPunctuation) : null;
-  return { ids: [], terms: [...selected.values()], matchTerms: full.filter(term => selected.has(titleKey(term))),
-    fallback: fallback && ![...selected.values()].includes(fallback) ? fallback : null };
+  // A Japanese title always leads, even when a Chinese/translated title was read first.
+  for (const row of cleaned) if (row.japanese) add(row.title, MAX_TERMS);
+  // Then the complete primary title after version cleanup (usually the same Japanese title).
+  add(primary.title, MAX_TERMS);
+  // A Chinese title is auxiliary but must not be crowded out by ordered fragments.
+  for (const row of cleaned) if (row.chinese) add(row.title, MAX_TERMS + 1);
+  const parts = automaticTitleParts(primary.title).slice(1);
+  for (const fragment of autoFragments(parts)) add(spacedTitle(fragment), MAX_TERMS - 1);
+  // Keep a spelling without structural punctuation for a clean miss, not as an extra
+  // identity reference or an input from a search result.
+  const withoutPunctuation = primary.title.replace(/[^\p{L}\p{M}\p{N}\s]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  const fallback = withoutPunctuation && withoutPunctuation !== primary.title ? automaticSearchTitle(withoutPunctuation) : null;
+  return { ids: [], terms: [...selected.values()], matchTerms: cleaned.map(row => row.title)
+    .filter(term => selected.has(titleKey(term))),
+  fallback: fallback && ![...selected.values()].includes(fallback) ? fallback : null };
+}
+
+// The queries a search plans to send, in order, including the automatic fallback spelling.
+// UI uses it to show (and prefill on failure) what would actually be sent.
+function plannedSearchTerms(parsed, automatic) {
+  const terms = Array.isArray(parsed?.terms) ? parsed.terms : [];
+  // The fallback deliberately shares the primary title's identity key (it only drops
+  // punctuation), so it is appended after the already-deduplicated terms.
+  return automatic && parsed?.fallback ? [...terms, parsed.fallback] : [...terms];
 }
 
 const numbered = (value, automatic) => [(titleKey(value).match(/\d+/gu) ?? []).join(','),
   (automatic ? /\s+(II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)\s*(?:$|[~:!?—―(【「『])/u
     : /\s+(II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)\s*(?:$|[~～:：])/u).exec(value)?.[1] ?? ''].join(':');
 
+const kanaTitle = (value) => typeof value === 'string' && kana.test(value);
+
+// Confirmed Japanese titles are the highest-priority public evidence; Chinese names are a
+// last-resort fallback and are never mixed in front of Japanese spelling.
+function dbTitleLists(release) {
+  const values = [release.titleJp, release.displayName, release.titleCnRaw, release.alias]
+    .map((value) => spacedTitle(typeof value === 'string' ? value : '')).filter(Boolean);
+  return {
+    japanese: values.filter(kanaTitle),
+    other: values.filter((value) => !kanaTitle(value)),
+  };
+}
+
+const uniqueTitles = (values) => [...new Map(values.map((value) => [titleKey(value), value])).values()];
+
 export function inspectAutomaticMetadata({ db, releaseId, sourcePostTitle }) {
   const release = findRelease(db, releaseId);
   const details = { engine: release.engine, kind: null };
-  const fileTerms = autoTermsOf(embeddedTitles(release, true, details));
-  if (fileTerms.terms.length) return { ...details, parsed: fileTerms };
+  const dbTitles = dbTitleLists(release);
+  const fileTitles = embeddedTitles(release, true, details);
+  const postTitle = automaticSearchTitle(sourcePostTitle);
+  const japanese = uniqueTitles([...dbTitles.japanese,
+    ...fileTitles.filter(kanaTitle), ...(postTitle && kanaTitle(postTitle) ? [postTitle] : [])]);
+  if (japanese.length) {
+    const titleSource = dbTitles.japanese.length ? 'db-jp'
+      : postTitle && kanaTitle(postTitle) ? 'source-post' : null;
+    return { ...details, ...(titleSource && { titleSource }), parsed: autoTermsOf(japanese) };
+  }
+  // Program titles are public evidence; they take precedence over the bound ID.
+  const fileFallback = uniqueTitles(fileTitles);
+  if (fileFallback.length) {
+    const jpOnly = fileFallback.filter(kanaTitle);
+    return { ...details, chineseFallback: !jpOnly.length, parsed: autoTermsOf(fileFallback) };
+  }
   const bound = boundDlsiteId(db, release);
   if (bound) return { ...details, kind: 'bound-id', parsed: { ids: [bound], terms: [] } };
-  // The worker's optional fallback is a single title, never a pasted ID or URL lookup.
-  const cleanedTitle = automaticSearchTitle(sourcePostTitle);
-  if (cleanedTitle) return { ...details, titleSource: 'source-post', parsed: autoTermsOf([cleanedTitle]) };
-  return { ...details, parsed: fileTerms };
+  // A resource-post title is only a fallback, and never overrides a bound ID.
+  if (postTitle) {
+    return { ...details, titleSource: 'source-post', chineseFallback: !kanaTitle(postTitle), parsed: autoTermsOf([postTitle]) };
+  }
+  return { ...details, parsed: autoTermsOf([]) };
 }
 
 function matchDiscoveryTitle(values, terms, automatic = false) {
@@ -354,10 +407,10 @@ const issue = (error) => {
   return 'UPSTREAM_ERROR';
 };
 
-export function createGameMetadataSearch({ fetchImpl = fetch, vndb = createVndbSource({ fetchImpl, timeoutMs: 3500 }),
-  brave = createBraveSearchSource({ fetchImpl, timeoutMs: 4200 }), steam = createSteamMetadataSource({ fetchImpl, timeoutMs: 4200 }),
-  makeDlsite = (signal, locale, interactive) => createDlsiteJsonSource({ timeoutMs: 3500, locale, fetchImpl, signal, includeVj: true, interactive }),
-  bangumi, bangumiLookup, timeLimitMs = 15000 } = {}) {
+export function createGameMetadataSearch({ fetchImpl = fetch, vndb = createVndbSource({ fetchImpl, timeoutMs: 8000 }),
+  brave = createBraveSearchSource({ fetchImpl, timeoutMs: 6000 }), steam = createSteamMetadataSource({ fetchImpl, timeoutMs: 6000 }),
+  makeDlsite = (signal, locale, interactive) => createDlsiteJsonSource({ timeoutMs: 8000, locale, fetchImpl, signal, includeVj: true, interactive }),
+  bangumi, bangumiLookup, timeLimitMs = 25000 } = {}) {
   const requestBangumi = createPublicJsonRequester(fetchImpl, 3500);
   const searchBangumi = bangumi ?? ((term, signal) => bangumiSearch(term, { request: requestBangumi, signal }));
   const detailBangumi = bangumiLookup ?? (!bangumi && ((id, signal) => bangumiDetail(id, { request: requestBangumi, signal })));
@@ -376,6 +429,7 @@ export function createGameMetadataSearch({ fetchImpl = fetch, vndb = createVndbS
     if (busy) throw fail('SEARCH_BUSY', 429);
     busy = true;
     const dlsiteClients = new Map();
+    let plannedTerms;
     try {
       const automatic = mode === 'auto';
       const release = !automatic && releaseId != null ? findRelease(db, releaseId) : null;
@@ -383,6 +437,8 @@ export function createGameMetadataSearch({ fetchImpl = fetch, vndb = createVndbS
       // Explicit manual queries and pasted IDs never read local title fields.
       const { parsed, titleSource } = automatic ? inspectAutomaticMetadata({ db, releaseId, sourcePostTitle })
         : { parsed: termsOf(query, mode !== 'manual' && !query.trim() && release ? embeddedTitles(release) : []) };
+      // Planned queries are known before any provider call, so a failure can still report them.
+      plannedTerms = plannedSearchTerms(parsed, automatic);
       if (!parsed.ids.length && !parsed.terms.length) throw fail('NO_PUBLIC_TITLE', 400);
       const { ids, terms, matchTerms = [], fallback } = parsed;
       const titleMatch = (values, references) => matchDiscoveryTitle(values, references, automatic);
@@ -729,8 +785,14 @@ export function createGameMetadataSearch({ fetchImpl = fetch, vndb = createVndbS
           : route.succeeded ? 'ok' : !ids.length && source === 'brave' && !brave.configured ? 'unconfigured' : 'skipped';
         return { source, status: state, ...(route.code && { code: route.code }) };
       });
-      return { ok: true, ...(titleSource && { titleSource }), terms: [...sentTerms], sources,
+      return { ok: true, ...(titleSource && { titleSource }), plannedTerms, terms: [...sentTerms], sources,
         candidates: retained ? sorted.filter(row => retained.has(row)) : sorted };
+    } catch (error) {
+      // Let the caller show/prefill the intended queries even when no provider result is returned.
+      if (plannedTerms && error && typeof error === 'object' && !Array.isArray(error) && error.plannedTerms === undefined) {
+        try { error.plannedTerms = plannedTerms; } catch { /* a read-only error keeps its original shape */ }
+      }
+      throw error;
     } finally {
       busy = false;
       for (const client of dlsiteClients.values()) client.close?.();

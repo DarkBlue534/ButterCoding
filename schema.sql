@@ -9,7 +9,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS library_root (
   id            INTEGER PRIMARY KEY,
   label         TEXT    NOT NULL,
-  path          TEXT    NOT NULL UNIQUE,          -- 例 E:\Games
+  path          TEXT    NOT NULL UNIQUE,          -- 例 X:\Games
   mode          TEXT    NOT NULL DEFAULT 'absolute' CHECK (mode IN ('absolute','relative')),
   scan_enabled  INTEGER NOT NULL DEFAULT 1,
   is_default    INTEGER NOT NULL DEFAULT 0,
@@ -52,9 +52,22 @@ CREATE TABLE IF NOT EXISTS work (
   chapter_no   INTEGER,
   chapter_label TEXT,
   created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
-  updated_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+  updated_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+  manual_cover_name  TEXT,                       -- 封面/列表显示名覆盖；NULL = 跟随默认名
+  manual_detail_name TEXT,                       -- 详情标题覆盖；NULL = 跟随默认名
+  metadata_hidden    INTEGER NOT NULL DEFAULT 0, -- 游戏资料中心：移入回收站
+  metadata_postponed INTEGER NOT NULL DEFAULT 0, -- 游戏资料中心：暂不处理
+  metadata_hidden_at TEXT,
+  metadata_postponed_at TEXT,
+  import_batch_id TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_work_rj   ON work(rj_code) WHERE rj_code IS NOT NULL;
+
+-- 键值状态（资料中心「上次审核之后」等）
+CREATE TABLE IF NOT EXISTS app_state (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
 
 -- 仅保存自建收藏夹；「默认收藏夹」由 work.favorite 派生。
 CREATE TABLE IF NOT EXISTS favorite_folder (
@@ -465,3 +478,12 @@ CREATE TABLE IF NOT EXISTS review_mtool_snapshot (
   data TEXT NOT NULL
 );
 -- 种子由 openLibrary 在首次建库事务中写入，不会在重启时恢复已删除的选项。
+-- 重复检测：用户确认“并非重复”的分组。只影响提示，不合并、不改动任何作品/版本/文件。
+CREATE TABLE IF NOT EXISTS duplicate_ignore (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_key TEXT NOT NULL UNIQUE,
+  work_ids TEXT NOT NULL,
+  title TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);

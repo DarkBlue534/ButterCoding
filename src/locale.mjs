@@ -25,10 +25,11 @@ export const LOCALE_LABELS = Object.freeze({
 });
 export const LOCALE_EMULATOR_EXE = 'LEProc.exe';
 export const COMMON_LOCALE_EMULATOR_PATHS = Object.freeze([
+  'D:\\Locale Emulator\\LEProc.exe',
+  'D:\\Tool\\Locale Emulator\\LEProc.exe',
   'C:\\Program Files\\Locale Emulator\\LEProc.exe',
   'C:\\Program Files (x86)\\Locale Emulator\\LEProc.exe',
-  'C:\\Program Files\\LocaleEmulator\\LEProc.exe',
-  'C:\\Program Files (x86)\\LocaleEmulator\\LEProc.exe',
+  'D:\\LocaleEmulator\\LEProc.exe',
 ]);
 const LE_NAME = /^LEProc(?:64)?\.exe$/i;
 

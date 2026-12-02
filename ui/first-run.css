@@ -1,0 +1,46 @@
+.first-run-root-notice {
+  display: flex; gap: 16px; align-items: center; justify-content: space-between;
+  margin: 0 0 18px; padding: 16px 18px; border: 1px solid #6b5830; border-radius: 12px;
+  background: linear-gradient(135deg, rgba(255, 211, 124, .10), rgba(255, 211, 124, .03));
+}
+.first-run-root-notice strong { display: block; color: #ffd37c; font-size: 15px; margin-bottom: 4px; }
+.first-run-root-notice p { margin: 0; color: #b9b2bf; font-size: 13px; line-height: 1.5; }
+.first-run-root-notice button { flex: none; }
+
+.first-run-mtool-nav {
+  display: flex; align-items: center; gap: 10px; width: 100%; margin: 8px 0 0;
+  padding: 10px 12px; border: 1px solid #35313e; border-radius: 10px; background: #1e1d26;
+  color: #f5f0f4; font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.first-run-mtool-nav:hover { border-color: #ffd37c; }
+.first-run-mtool-nav .dot { width: 8px; height: 8px; border-radius: 50%; background: #8b8494; flex: none; }
+.first-run-mtool-nav .dot.ok { background: #63d18a; }
+.first-run-mtool-nav .dot.warn { background: #ffb454; }
+
+.first-run-dialog {
+  width: min(560px, calc(100vw - 32px)); border: 1px solid #3a3543; border-radius: 16px;
+  background: #17161e; color: #f5f0f4; padding: 0;
+}
+.first-run-dialog::backdrop { background: rgba(8, 7, 12, .72); }
+.first-run-dialog .inner { padding: 26px 28px 24px; }
+.first-run-dialog h2 { margin: 0 0 8px; font-size: 22px; }
+.first-run-dialog .lead { margin: 0 0 18px; color: #aca5b3; font-size: 13.5px; line-height: 1.6; }
+.first-run-dialog .step {
+  display: flex; gap: 12px; padding: 14px; border: 1px solid #302c38; border-radius: 10px;
+  background: #1e1d26; margin-bottom: 10px;
+}
+.first-run-dialog .step .num {
+  width: 26px; height: 26px; flex: none; display: grid; place-items: center;
+  border-radius: 50%; background: #2b2733; color: #ffd37c; font-size: 12px; font-weight: 700;
+}
+.first-run-dialog .step strong { display: block; font-size: 14px; margin-bottom: 4px; }
+.first-run-dialog .step p { margin: 0; color: #aca5b3; font-size: 12.5px; line-height: 1.5; }
+.first-run-dialog .step .state { margin-top: 8px; font-size: 12.5px; color: #ffd37c; }
+.first-run-dialog .step .state.ok { color: #63d18a; }
+.first-run-dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; flex-wrap: wrap; }
+.first-run-dialog .actions .spacer { margin-right: auto; }
+.first-run-dialog .error { margin-top: 12px; color: #ff9b9b; font-size: 12.5px; min-height: 18px; }
+.first-run-mtool-line { color: #aca5b3; font-size: 12.5px; line-height: 1.55; margin: 12px 0 0; word-break: break-all; }
+.first-run-scan-list { margin: 8px 0 0; padding-left: 18px; color: #d9d3df; font-size: 12.5px; line-height: 1.8; max-height: 220px; overflow: auto; }
+.first-run-scan-list li { margin: 0; }
+

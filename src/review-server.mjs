@@ -1,11 +1,11 @@
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { createReadStream, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { commitBatch, decideCandidate, editFavoriteFolders, editLaunchFile, editLibraryRoot, editOptions, editReleaseLocale, editReleaseLaunchConfig, editReleaseStatus, editTags, editTranslations, editWorkAlias, editWorkContentType, editWorkFlags, editWorkName, editWorkTags, importDlsite, importScan, listMigrations, loadState, openLibrary, previewBatch, previewCandidate, reorderWorks, ReviewError, setCandidateDraft, setCandidateGameType } from './review-store.mjs';
+import { commitBatch, decideCandidate, editFavoriteFolders, editLaunchFile, editLibraryRoot, editOptions, editReleaseLocale, editReleaseLaunchConfig, editReleaseStatus, editTags, editTranslations, editWorkAlias, editWorkContentType, editWorkDisplayName, editWorkFlags, editWorkName, editWorkTags, importDlsite, importScan, listMigrations, loadState, openLibrary, previewBatch, previewCandidate, reorderWorks, ReviewError, setCandidateDraft, setCandidateGameType } from './review-store.mjs';
 import { groupRelease, loadReleaseGroups, undoGroup } from './review-group.mjs';
 import { buildAudit } from './mtool-audit.mjs';
 import { importMtoolAudit, loadMtoolEvidence } from './review-mtool.mjs';
@@ -29,37 +29,42 @@ import { BUILTIN_TAGS, seedBuiltinTags } from './seed-tags.mjs';
 import { mergeWorks, planMerge, planSplit, splitRelease } from './version-merge.mjs';
 import { dataQuality, dataQualityCsv, dataQualityMarkdown } from './data-quality.mjs';
 
+const DEFAULT_MTOOL_LIB = '';
+const DEFAULT_MTOOL_EXE = '';
 import { readCover, removeCover, resolveCoverRoot, saveCover } from './cover.mjs';
-import { COMMON_LOCALE_EMULATOR_PATHS, LOCALE_CHOICES, findLocaleEmulator } from './locale.mjs';
+import { LOCALE_CHOICES, findLocaleEmulator } from './locale.mjs';
 import { createDesktopActions, openPanelBrowser } from './review-launch.mjs';
 import { createMtoolLocalLocation, publicMtoolLocation } from './mtool-local-location.mjs';
-import { appDataDirectory } from './app-data.mjs';
-import { createNetworkSettings } from './network-settings.mjs';
 import { setTranslationPreference, translationPlan } from './translation-launch.mjs';
 import { applyDlsiteLookup, lookupDlsite } from './dlsite-lookup.mjs';
-import { autoMatchWork } from './dlsite-auto-match.mjs';
-import { loadWorkbench, setWorkbenchDecision } from './dlsite-workbench.mjs';
 import { addSeriesToCollection, addWorkToCollection, assignWorkSeries, confirmCollection, confirmSeries, createCollection, createSeries, deleteCollection, deleteSeries, listCollections, listSeries, removeSeriesFromCollection, removeWorkFromCollection, updateCollection, updateSeries } from './series-collections.mjs';
 import { metadataPlan } from './metadata-routing.mjs';
 import { createGameMetadataSearch } from './game-metadata-search.mjs';
 import { canApplyImportMetadata, createImportMetadataQueue } from './import-metadata-queue.mjs';
+import { listMetadataWorkbench, markWorkMetadataReviewAppliedIfComplete, recordImportBatch, touchMetadataReviewedAt } from './metadata-workbench.mjs';
 import { createMetadataDescriptionSelection, downloadMetadataCover } from './metadata-description-selection.mjs';
-import { createMetadataBatchReview } from './metadata-batch.mjs';
 import { createVndbSource } from './vndb-source.mjs';
 import { createTwofanSource } from './twofan-source.mjs';
 import { createDraft, deleteDraft, listDrafts, selectDraftSource, updateDraft } from './archive-drafts.mjs';
 import { applyDraftToWork } from './archive-draft-apply.mjs';
 import { fetchMetadataCover } from './metadata-cover-proxy.mjs';
 import { createMetadataTranslator } from './metadata-translator.mjs';
-import { detectDuplicates } from './duplicate-detect.mjs';
+import { parseResourcePostUrl, readResourcePost, resourcePostSearchTerms } from './resource-post.mjs';
+import { matchTitleKey } from './program-title-search-terms.mjs';
+import { detectDuplicates, ignoreDuplicateGroup, restoreDuplicateGroup } from './duplicate-detect.mjs';
 import { commitDuplicateKeep, previewDuplicateKeep } from './duplicate-keep.mjs';
 import { directImport } from './direct-import.mjs';
 import { exportGames } from './export-games.mjs';
 import { fetchWorkDescription } from './work-description.mjs';
 import { checkLaunchEntries } from './launch-check.mjs';
 import { isFolderPickerPurpose, pickWindowsFolder, validateWindowsPickedFolder } from './windows-folder-picker.mjs';
+import { createSavedataSearch } from './savedata-search.mjs';
+import { scanLibrary } from './scan.mjs';
+import { appDataDirectory } from './app-data.mjs';
+import { createNetworkSettings } from './network-settings.mjs';
 
 const base = fileURLToPath(new URL('../', import.meta.url));
+const APP_DATA = appDataDirectory();
 const OUT_DIR = join(base, 'out');
 // Read-only acceptance/migration reports the UI may link to or preview.
 const REPORT_FILES = new Map([
@@ -97,12 +102,10 @@ const assets = new Map([
   ['/butter-detail.css', ['ui/butter-detail.css', 'text/css; charset=utf-8']],
   ['/butter-icon.svg', ['ui/butter-icon.svg', 'image/svg+xml']],
   ['/library-search.js', ['ui/library-search.js', 'text/javascript; charset=utf-8']],
-  ['/dlsite-review.html', ['ui/dlsite-review.html', 'text/html; charset=utf-8']],
-  ['/dlsite-review.css', ['ui/dlsite-review.css', 'text/css; charset=utf-8']],
-  ['/dlsite-review.js', ['ui/dlsite-review.js', 'text/javascript; charset=utf-8']],
-  ['/metadata-batch.html', ['ui/metadata-batch.html', 'text/html; charset=utf-8']],
-  ['/metadata-batch.css', ['ui/metadata-batch.css', 'text/css; charset=utf-8']],
-  ['/metadata-batch.js', ['ui/metadata-batch.js', 'text/javascript; charset=utf-8']],
+  ['/first-run.js', ['ui/first-run.js', 'text/javascript; charset=utf-8']],
+  ['/first-run.css', ['ui/first-run.css', 'text/css; charset=utf-8']],
+  ['/release-settings.js', ['ui/release-settings.js', 'text/javascript; charset=utf-8']],
+  ['/release-settings.css', ['ui/release-settings.css', 'text/css; charset=utf-8']],
   ['/pinyin-initials.json', ['data/pinyin-initials.json', 'application/json; charset=utf-8']],
 ]);
 const vndbSource = createVndbSource();
@@ -111,7 +114,8 @@ const twofanSource = createTwofanSource();
 const operations = new Map([
   ['/api/review', decideCandidate], ['/api/review/preview', previewCandidate], ['/api/translation', editTranslations], ['/api/options', editOptions],
   ['/api/release-launch', editLaunchFile],
-  ['/api/work-name', editWorkName], ['/api/release-status', editReleaseStatus], ['/api/work-alias', editWorkAlias],
+  ['/api/work-name', editWorkName], ['/api/work-display-name', editWorkDisplayName],
+  ['/api/release-status', editReleaseStatus], ['/api/work-alias', editWorkAlias],
   ['/api/work-flags', editWorkFlags], ['/api/work-order', reorderWorks],
   ['/api/favorite-folders', editFavoriteFolders],
   ['/api/candidate-game-type', setCandidateGameType], ['/api/candidate-draft', setCandidateDraft], ['/api/work-content-type', editWorkContentType],
@@ -125,7 +129,6 @@ const operations = new Map([
   ['/api/collections/delete', deleteCollection], ['/api/collections/confirm', confirmCollection],
   ['/api/collections/work/add', addWorkToCollection], ['/api/collections/work/remove', removeWorkFromCollection],
   ['/api/collections/series/add', addSeriesToCollection], ['/api/collections/series/remove', removeSeriesFromCollection],
-  ['/api/dlsite/workbench/decision', setWorkbenchDecision],
   ['/api/release-locale', editReleaseLocale],
   ['/api/release-translation', setTranslationPreference],
   ['/api/tags', editTags], ['/api/work-tags', editWorkTags], ['/api/library-root', editLibraryRoot],
@@ -186,96 +189,75 @@ function applyHealthIgnores(db, report) {
   return { ...report, items, counts: { ...report.counts, issues: issueCount, bySeverity } };
 }
 
+// A manual query that is exactly one supported resource-post URL is read as a post, never as free text.
+function singleResourcePostQuery(query) {
+  if (typeof query !== 'string') return null;
+  const value = query.trim();
+  if (!value || /[\r\n|｜;；]/u.test(value)) return null;
+  return parseResourcePostUrl(value);
+}
+
+// Only public fields leave the server; download links, passwords and contacts are never collected.
+function publicPostSummary(info) {
+  return { source: info.source, url: info.url, postId: info.postId, title: info.title,
+    titleJp: info.titleJp, titleZh: info.titleZh, circle: info.circle, releaseDate: info.releaseDate,
+    description: info.description, descriptionLanguage: info.descriptionLanguage, images: info.images,
+    fetchedAt: info.fetchedAt };
+}
+
+function resourcePostCandidate(info, terms) {
+  return {
+    source: 'source-post', id: `post-${info.postId}`, verified: false, match: 'post',
+    title: info.title,
+    ...(info.titleJp && { titleJp: info.titleJp }),
+    ...(info.titleZh && { titleZh: info.titleZh }),
+    ...(info.circle && { maker: info.circle }),
+    ...(info.releaseDate && { releaseDate: info.releaseDate }),
+    ...(info.description && { description: info.description, descriptionLanguage: info.descriptionLanguage }),
+    ...(info.images[0] && { coverUrl: info.images[0] }),
+    url: info.url, postUrl: info.url, evidence: [{ source: 'source-post', kind: 'resource_post', term: terms[0] ?? info.title, url: info.url }],
+  };
+}
+
 export function createReviewServer(db, { logger = console, similarProbe, desktop: desktopOptions, sessionTracker: suppliedTracker,
   metadataSearchOptions, metadataTranslator = createMetadataTranslator(), metadataCoverFetch = metadataSearchOptions?.fetchImpl,
-  dbPath = null, metadataBatchPath, importMetadataPollMs, folderPicker, gameLibPath = process.env.GAME_LIBRARY_MTOOL_LIB || null,
-  archivedPath = process.env.GAME_LIBRARY_ARCHIVED || null } = {}) {
+  resourcePostOptions, savedataOptions,
+  dbPath = null, importMetadataPollMs, folderPicker, gameLibPath = process.env.GAME_LIBRARY_MTOOL_LIB || DEFAULT_MTOOL_LIB,
+  archivedPath = process.env.GAME_LIBRARY_ARCHIVED || join(APP_DATA, 'archived_games.json'), dataDir = null, networkSettings = null } = {}) {
+  const settings = networkSettings ?? createNetworkSettings({ directory: dataDir ?? APP_DATA });
   const sessionTracker = suppliedTracker ?? createPlaySessionTracker(db);
-  const dataDirectory = (() => {
-    try { return appDataDirectory(); }
-    catch { return join(process.env.TEMP || process.cwd(), 'ButterCoding'); }
-  })();
-  const mtoolExe = desktopOptions?.mtoolExe ?? (process.env.GAME_LIBRARY_MTOOL_EXE || null);
+  const savedata = createSavedataSearch({ db, ...savedataOptions });
+  const mtoolExe = desktopOptions?.mtoolExe ?? (process.env.GAME_LIBRARY_MTOOL_EXE || DEFAULT_MTOOL_EXE);
   const mtoolLocation = desktopOptions?.mtoolLocation ?? (
-    process.platform === 'win32' && desktopOptions?.enabled && !desktopOptions.handlers
-      ? createMtoolLocalLocation({ directory: dataDirectory, fallbackExe: mtoolExe })
+    process.platform === 'win32' && desktopOptions?.enabled && !desktopOptions.handlers && process.env.LOCALAPPDATA
+      ? createMtoolLocalLocation({ directory: join(process.env.LOCALAPPDATA, 'ButterCoding'), fallbackExe: mtoolExe })
       : null
   );
-  const networkSettings = desktopOptions?.networkSettings ?? createNetworkSettings({ directory: dataDirectory });
   const desktop = createDesktopActions(db, { ...desktopOptions, mtoolExe, mtoolLocation, sessionTracker });
   const pickFolder = desktopOptions?.enabled && process.platform === 'win32' && (desktopOptions.platform ?? process.platform) === 'win32'
     ? folderPicker ?? pickWindowsFolder : null;
   let folderPickerActive = false;
   const token = randomBytes(32).toString('hex');
-  let autoMatchChild = null;
-  const realSearchMetadata = createGameMetadataSearch({ vndb: vndbSource, ...metadataSearchOptions });
-  const networkEnabled = () => {
-    try { return networkSettings.read().lookupEnabled !== false; } catch { return false; }
+  const searchMetadataImpl = createGameMetadataSearch({ vndb: vndbSource, ...metadataSearchOptions });
+  const searchMetadata = async (input) => {
+    if (settings.read().lookupEnabled !== true) throw new ReviewError('联网资料查询已关闭，请在本机设置中开启。', 403, 'NETWORK_DISABLED');
+    return searchMetadataImpl(input);
   };
-  const searchMetadata = async (options) => {
-    if (!networkEnabled()) {
-      throw new ReviewError('联网资料查询已关闭，本次没有发送任何查询。可在「本机设置」中重新开启。',
-        409, 'NETWORK_DISABLED');
-    }
-    return realSearchMetadata(options);
-  };
+  const readPost = (url) => readResourcePost(url, resourcePostOptions);
   const metadataSelection = createMetadataDescriptionSelection(db, { fetchImpl: metadataCoverFetch });
   const importMetadata = createImportMetadataQueue(db, { search: searchMetadata, pollMs: importMetadataPollMs,
-    enabled: networkEnabled, onError: error => logger.error(error) });
-  const configuredGameLib = () => {
-    if (gameLibPath) return gameLibPath;
-    try {
-      const location = mtoolLocation?.status();
-      return location?.ok && location.root ? join(location.root, 'Tool', 'gameLib') : null;
-    } catch { return null; }
-  };
-  const archivedFile = archivedPath || join(dataDirectory, 'state', 'archived_games.json');
+    enabled: () => settings.read().lookupEnabled === true, onError: error => logger.error(error) });
   const formalDb = join(OUT_DIR, 'review-panel.db');
   const sameDb = dbPath && (process.platform === 'win32'
     ? resolve(dbPath).toLowerCase() === formalDb.toLowerCase() : resolve(dbPath) === formalDb);
-  const metadataBatch = createMetadataBatchReview(metadataSelection, {
-    path: metadataBatchPath ?? (sameDb ? join(OUT_DIR, 'metadata-batch.json') : null),
-  });
-  const autoMatchReportPath = join(OUT_DIR, 'auto-match-report.json');
-  const readAutoMatchReport = () => {
-    try {
-      const report = JSON.parse(readFileSync(autoMatchReportPath, 'utf8'));
-      return {
-        schema: report.schema, generatedAt: report.generatedAt, total: report.total,
-        processed: report.results?.length ?? 0, counts: report.counts ?? {},
-        complete: Boolean(report.complete), stopReason: report.stopReason ?? null,
-        sample: (report.results ?? []).filter((item) => item.status === 'matched').slice(0, 20).map((item) => ({
-          workId: item.workId, displayName: item.displayName,
-          rj: item.bestRj ?? item.candidates?.[0]?.rj ?? null,
-          title: item.candidates?.[0]?.titleJp ?? item.candidates?.[0]?.title ?? null,
-        })),
-      };
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { schema: null, complete: false, processed: 0, counts: {}, sample: [] };
-      throw error;
-    }
-  };
-  const localeEmulator = findLocaleEmulator({ candidates: [
-    ...(() => {
-      try {
-        const location = mtoolLocation?.status();
-        return location?.ok && location.root ? [
-          join(location.root, 'Tool', 'LocaleEmulator', 'LEProc.exe'),
-          join(location.root, 'Tool', 'Locale Emulator', 'LEProc.exe'),
-          join(location.root, 'LocaleEmulator', 'LEProc.exe'),
-          join(location.root, 'Locale Emulator', 'LEProc.exe'),
-        ] : [];
-      } catch { return []; }
-    })(),
-    ...COMMON_LOCALE_EMULATOR_PATHS,
-  ] });
+  const localeEmulator = findLocaleEmulator();
   const capabilities = () => ({ ...desktop.capabilities,
     ...(desktop.capabilities.launchRelease && mtoolLocation ? { mtoolLocalLocation: true } : {}),
     releaseMetadataFields: true, importMetadata: true, sourcePostTitle: true, importDuplicateReview: true,
-    importDuplicateOptional: true, importMetadataBatch: true, folderPicker: Boolean(pickFolder), duplicateKeep: true,
-    networkLookup: true, localSettings: true,
+    workDisplayNames: true, sourcePostSearch: true, savedataSearch: true,
+    importDuplicateOptional: true, importMetadataBatch: true, folderPicker: Boolean(pickFolder), duplicateKeep: true, duplicateIgnore: true,
     locale: { available: Boolean(localeEmulator), choices: LOCALE_CHOICES },
-    migrations: { gameLibPath: configuredGameLib(), defaultDryRun: true } });
+    migrations: { gameLibPath, defaultDryRun: true } });
   const input = loadState(db).candidates;
   const hints = buildSimilarHints(input, { probe: similarProbe });
   const signature = (c) => JSON.stringify([c.root, c.relPath, c.name, c.exe, c.structure, c.rj, c.dlsite?.choice && c.dlsite.rj]);
@@ -304,10 +286,6 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       }) : [];
     }
     return { csrf: token, ...state, mtool: mtool.rows, series: listSeries(db), collections: listCollections(db),
-      preferences: {
-        network: (() => { try { return networkSettings.read(); } catch { return { lookupEnabled: false, noticeAcknowledged: true }; } })(),
-        mtool: mtoolLocation ? publicMtoolLocation(mtoolLocation.status()) : null,
-      },
       capabilities: { ...capabilities(), ...(state.favoriteFolders ? { favoriteFolders: true } : {}) } };
   }
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (req, res) => {
@@ -325,38 +303,72 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const path = url.pathname;
       if (req.method === 'GET' && path === '/api/state') return json(res, 200, panelState());
+      if (req.method === 'GET' && path === '/api/savedata/status') {
+        const releaseParam = url.searchParams.get('releaseId');
+        return json(res, 200, await savedata.status({
+          workId: Number(url.searchParams.get('workId')),
+          releaseId: releaseParam === null || releaseParam === '' ? undefined : Number(releaseParam),
+        }));
+      }
+      if (req.method === 'GET' && path === '/api/savedata/image') {
+        const { data, mime } = await savedata.image(url.searchParams.get('url'));
+        res.writeHead(200, { 'content-type': mime, 'content-length': data.length, 'cache-control': 'private, max-age=86400' });
+        res.end(data);
+        return;
+      }
+      if (req.method === 'POST' && path.startsWith('/api/savedata/')) {
+        assertCsrf(req);
+        const body = await readBody(req);
+        try {
+          if (path === '/api/savedata/search') return json(res, 200, await savedata.search(body));
+          if (path === '/api/savedata/stage') return json(res, 200, await savedata.stage(body));
+          if (path === '/api/savedata/install') return json(res, 200, await savedata.install(body));
+          return json(res, 404, { error: '页面不存在' });
+        } catch (error) {
+          // 覆盖前需要把现有文件清单带回前端；其余 ReviewError 交给统一错误出口。
+          if (error?.code === 'SAVEDATA_EXISTS') {
+            return json(res, 409, {
+              error: error.message, code: error.code,
+              ...(Array.isArray(error.existingFiles) && { existingFiles: error.existingFiles }),
+              ...(Number.isFinite(error.totalBytes) && { totalBytes: error.totalBytes }),
+            });
+          }
+          throw error;
+        }
+      }
+      if (path === '/api/settings') {
+        if (req.method === 'GET') return json(res, 200, settings.read());
+        if (req.method !== 'POST') throw new ReviewError('仅支持 GET/POST。', 405, 'METHOD_NOT_ALLOWED');
+        assertCsrf(req);
+        const body = (await readBody(req)) ?? {};
+        if (body.lookupEnabled !== undefined && typeof body.lookupEnabled !== 'boolean') {
+          throw new ReviewError('联网查询开关必须是布尔值。', 400, 'INVALID_SETTINGS');
+        }
+        if (body.noticeAcknowledged !== undefined && body.noticeAcknowledged !== true) {
+          throw new ReviewError('通知确认参数无效。', 400, 'INVALID_SETTINGS');
+        }
+        const next = settings.set({
+          ...(typeof body.lookupEnabled === 'boolean' && { lookupEnabled: body.lookupEnabled }),
+          ...(body.noticeAcknowledged === true && { noticeAcknowledged: true }),
+        });
+        if (next.lookupEnabled) importMetadata.kick();
+        return json(res, 200, { ok: true, ...next });
+      }
       if (path === '/api/settings/mtool-location' && ['GET', 'POST'].includes(req.method)) {
         if (!desktop.capabilities.launchRelease || !mtoolLocation) throw apiError('本机 MTool 设置仅在 Windows 桌面模式中可用。', 403);
         if (req.method === 'GET') return json(res, 200, publicMtoolLocation(mtoolLocation.status()));
         assertCsrf(req);
         const body = await readBody(req);
-        const clear = body?.action === 'clear';
-        if ((!clear && (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 0))
-          || (clear && Object.keys(body).some((key) => key !== 'action'))) {
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 0) {
           throw apiError('请使用 Windows 目录选择器，不要从浏览器提交路径。', 400);
         }
-        try {
-          return json(res, 200, publicMtoolLocation(clear ? mtoolLocation.clear() : await mtoolLocation.choose()));
-        } catch (error) {
+        try { return json(res, 200, publicMtoolLocation(await mtoolLocation.choose())); }
+        catch (error) {
           if (typeof error?.code === 'string' && error.code.startsWith('MTOOL_LOCATION_')) {
             throw new ReviewError(error.message, error.status, error.code);
           }
           throw error;
         }
-      }
-      if (path === '/api/settings/network' && req.method === 'POST') {
-        assertCsrf(req);
-        const body = await readBody(req);
-        if (typeof body?.lookupEnabled !== 'boolean') throw apiError('需要明确开启或关闭联网资料查询。', 400);
-        const network = networkSettings.set({ lookupEnabled: body.lookupEnabled });
-        if (body.lookupEnabled) importMetadata.kick();
-        return json(res, 200, { ok: true, network });
-      }
-      if (path === '/api/settings/network-notice' && req.method === 'POST') {
-        assertCsrf(req);
-        const body = await readBody(req);
-        if (body?.acknowledged !== true) throw apiError('参数无效', 400);
-        return json(res, 200, { ok: true, network: networkSettings.set({ noticeAcknowledged: true }) });
       }
       if (req.method === 'GET' && path === '/api/release/mtool-launch') {
         const id = url.searchParams.get('id');
@@ -370,20 +382,18 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
         const query = url.searchParams.get('q') ?? '';
         return json(res, 200, await lookupDlsite(query));
       }
-      if (req.method === 'GET' && path === '/api/dlsite/auto-match') {
-        return json(res, 200, await autoMatchWork(db, { workId: Number(url.searchParams.get('workId')) }));
-      }
-      if (req.method === 'GET' && path === '/api/dlsite/auto-match/report') {
-        return json(res, 200, { running: Boolean(autoMatchChild && !autoMatchChild.killed), ...readAutoMatchReport() });
-      }
-      if (req.method === 'GET' && path === '/api/dlsite/workbench') {
-        return json(res, 200, loadWorkbench(db));
-      }
       if (req.method === 'GET' && path === '/api/series') return json(res, 200, { items: listSeries(db) });
       if (req.method === 'GET' && path === '/api/collections') return json(res, 200, { items: listCollections(db) });
       if (req.method === 'GET' && path === '/api/archive-drafts') return json(res, 200, { items: listDrafts(db) });
       if (req.method === 'GET' && path === '/api/duplicates') return json(res, 200, detectDuplicates(db));
-      if (req.method === 'POST' && path === '/api/duplicates/keep/preview') {
+      if (req.method === 'POST' && path === '/api/duplicates/ignore') {
+        assertCsrf(req);
+        return json(res, 200, ignoreDuplicateGroup(db, (await readBody(req)) ?? {}));
+      }
+      if (req.method === 'POST' && path === '/api/duplicates/restore') {
+        assertCsrf(req);
+        return json(res, 200, restoreDuplicateGroup(db, (await readBody(req)) ?? {}));
+      }      if (req.method === 'POST' && path === '/api/duplicates/keep/preview') {
         assertCsrf(req);
         return json(res, 200, { ok: true, ...previewDuplicateKeep(db, await readBody(req)) });
       }
@@ -398,6 +408,34 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
         assertCsrf(req);
         const { workId } = await readBody(req);
         return json(res, 200, { ok: true, ...await fetchWorkDescription(db, { workId, refresh: true }) });
+      }
+      if (req.method === 'POST' && path === '/api/work-manual-fields') {
+        assertCsrf(req);
+        const body = (await readBody(req)) ?? {};
+        const workId = Number(body.workId);
+        if (!Number.isSafeInteger(workId) || workId <= 0) throw new ReviewError('作品编号无效。', 400, 'INVALID_WORK');
+        if (body.confirm !== true) throw new ReviewError('需要确认后才会写入人工资料。', 409, 'CONFIRM_REQUIRED');
+        const maker = typeof body.maker === 'string' ? body.maker.trim() : '';
+        const releaseDate = typeof body.releaseDate === 'string' ? body.releaseDate.trim() : '';
+        const titleCn = typeof body.titleCn === 'string' ? body.titleCn.trim() : '';
+        const alias = typeof body.alias === 'string' ? body.alias.trim() : '';
+        const description = typeof body.description === 'string' ? body.description.trim() : '';
+        if (maker.length > 120) throw new ReviewError('制作方最多 120 个字符。', 400, 'INVALID_MAKER');
+        if (titleCn.length > 200) throw new ReviewError('中文名最多 200 个字符。', 400, 'INVALID_TITLE_CN');
+        if (alias.length > 500) throw new ReviewError('别名最多 500 个字符。', 400, 'INVALID_ALIAS');
+        if (description.length > 4000) throw new ReviewError('简介最多 4000 个字符。', 400, 'INVALID_DESCRIPTION');
+        if (releaseDate && !/^\d{4}-\d{2}-\d{2}$/u.test(releaseDate)) throw new ReviewError('发售日格式应为 YYYY-MM-DD。', 400, 'INVALID_RELEASE_DATE');
+        const work = db.prepare('SELECT id,locked FROM work WHERE id=?').get(workId);
+        if (!work) throw new ReviewError('作品不存在。', 404, 'WORK_NOT_FOUND');
+        if (work.locked) throw new ReviewError('该作品资料已锁定，请先在游戏库解锁。', 409, 'WORK_LOCKED');
+        db.prepare(`UPDATE work SET circle=?,release_date=?,title_cn_raw=?,alias=?,description=?,
+          description_source=CASE WHEN ?<>'' THEN 'manual' ELSE description_source END,
+          updated_at=datetime('now','localtime') WHERE id=?`)
+          .run(maker || null, releaseDate || null, titleCn || null, alias || null, description || null,
+            description, workId);
+        markWorkMetadataReviewAppliedIfComplete(db, workId);
+        touchMetadataReviewedAt(db);
+        return json(res, 200, { ok: true, workId, maker, releaseDate, titleCn, alias, description });
       }
       if (req.method === 'GET' && path === '/api/launch-check') return json(res, 200, checkLaunchEntries(db));
       if (req.method === 'POST' && path === '/api/folder-picker') {
@@ -428,14 +466,48 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
           throw error;
         }
       }
-      if (req.method === 'GET' && path === '/api/metadata-batch') {
-        return json(res, 200, { csrf: token, ...metadataBatch.view() });
+      if (req.method === 'GET' && path === '/api/metadata/workbench') {
+        const scope = url.searchParams.get('scope') ?? 'inbox';
+        const bucket = url.searchParams.get('bucket') ?? '';
+        const query = url.searchParams.get('q') ?? '';
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        const recentMode = url.searchParams.get('recentMode') ?? 'batch';
+        const recentDays = Number(url.searchParams.get('recentDays') ?? 14);
+        if (!['inbox', 'enrich', 'manual', 'history', 'all', 'postponed', 'hidden', 'recent'].includes(scope)) {
+          throw new ReviewError('资料中心范围无效。', 400, 'INVALID_WORKBENCH_SCOPE');
+        }
+        return json(res, 200, listMetadataWorkbench(db, { scope: scope === 'all' ? 'all' : scope, bucket, query, limit, offset,
+          recentMode, recentDays }));
       }
-      if (req.method === 'POST' && path === '/api/metadata-batch/apply') {
+      if (req.method === 'POST' && path === '/api/metadata/workbench/state') {
         assertCsrf(req);
-        return json(res, 200, await metadataBatch.apply(await readBody(req)));
-      }
-      if (req.method === 'GET' && path === '/api/metadata/imports') {
+        const body = (await readBody(req)) ?? {};
+        const rawIds = Array.isArray(body.workIds) ? body.workIds : [body.workId];
+        const workIds = [...new Set(rawIds.map((value) => Number(value))
+          .filter((value) => Number.isSafeInteger(value) && value > 0))];
+        if (!workIds.length || workIds.length > 500) throw new ReviewError('请选择 1–500 个作品。', 400, 'INVALID_WORK');
+        if (body.confirm !== true) throw new ReviewError('需要确认后才会修改资料中心状态。', 409, 'CONFIRM_REQUIRED');
+        if (!['hidden', 'postponed', 'restore'].includes(body.action)) throw new ReviewError('未知的资料状态操作。', 400, 'INVALID_ACTION');
+        const marks = workIds.map(() => '?').join(',');
+        const found = Number(db.prepare(`SELECT count(*) AS n FROM work WHERE id IN (${marks})`).get(...workIds).n);
+        if (found !== workIds.length) throw new ReviewError('部分作品不存在或已删除，请刷新后重试。', 404, 'WORK_NOT_FOUND');
+        if (body.action === 'hidden') {
+          db.prepare(`UPDATE work SET metadata_hidden=1,metadata_hidden_at=datetime('now','localtime'),
+            metadata_postponed=0,metadata_postponed_at=NULL,updated_at=datetime('now','localtime') WHERE id IN (${marks})`)
+            .run(...workIds);
+        } else if (body.action === 'postponed') {
+          db.prepare(`UPDATE work SET metadata_postponed=1,metadata_postponed_at=datetime('now','localtime'),
+            metadata_hidden=0,metadata_hidden_at=NULL,updated_at=datetime('now','localtime') WHERE id IN (${marks})`)
+            .run(...workIds);
+        } else {
+          db.prepare(`UPDATE work SET metadata_hidden=0,metadata_hidden_at=NULL,metadata_postponed=0,
+            metadata_postponed_at=NULL,updated_at=datetime('now','localtime') WHERE id IN (${marks})`)
+            .run(...workIds);
+        }
+        touchMetadataReviewedAt(db);
+        return json(res, 200, { ok: true, workIds, count: workIds.length, action: body.action });
+      }      if (req.method === 'GET' && path === '/api/metadata/imports') {
         const before = url.searchParams.get('before');
         try { return json(res, 200, importMetadata.list(before === null ? null : /^\d+$/u.test(before) ? Number(before) : NaN)); }
         catch (error) {
@@ -445,8 +517,11 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       }
       if (req.method === 'POST' && path === '/api/metadata/imports') {
         assertCsrf(req);
-        try { return json(res, 200, { ok: true, ...importMetadata.action((await readBody(req)) ?? {}) }); }
-        catch (error) {
+        try {
+          const result = importMetadata.action((await readBody(req)) ?? {});
+          touchMetadataReviewedAt(db);
+          return json(res, 200, { ok: true, ...result });
+        } catch (error) {
           const messages = {
             INVALID_IMPORT_METADATA_ACTION: '请选择并确认重试或跳过。',
             INVALID_SOURCE_POST_TITLE: '请提供一行原始资源帖的公开游戏标题（最多 500 字），不要粘贴路径或下载链接。',
@@ -483,6 +558,29 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
             return json(res, 200, { ok: true, importStatus: result.candidates.length ? 'ready' : 'no-match',
               ...metadataSelection.offer(releaseId, result, work, { fieldsOnly: true, importContext: queued.context }) });
           }
+          const postRef = !importReview && mode === 'manual' ? singleResourcePostQuery(query) : null;
+          if (postRef) {
+            const info = await readPost(postRef.url);
+            const terms = resourcePostSearchTerms(info);
+            let discovery;
+            try {
+              discovery = terms.length
+                ? await searchMetadata({ db, query: terms.join('\n'), releaseId, mode: 'manual' })
+                : { ok: true, terms: [], sources: [], candidates: [] };
+            } catch (error) {
+              // A post whose public title yields no usable term still returns the fallback candidate.
+              if (error?.code !== 'NO_PUBLIC_TITLE') throw error;
+              discovery = { ok: true, terms: [], sources: [], candidates: [] };
+            }
+            const listed = Array.isArray(discovery.candidates) ? discovery.candidates : [];
+            const postKey = matchTitleKey(info.title);
+            const duplicated = listed.some((candidate) => [candidate.titleZh, candidate.titleJp, candidate.title]
+              .some((value) => typeof value === 'string' && value && matchTitleKey(value) === postKey));
+            const candidate = duplicated ? null : resourcePostCandidate(info, terms);
+            const payload = { ...discovery, post: publicPostSummary(info),
+              candidates: candidate ? [...listed, candidate] : listed };
+            return json(res, 200, metadataSelection.offer(releaseId, payload, work, { fieldsOnly: true }));
+          }
           const result = await searchMetadata({ db, query, releaseId, mode });
           return json(res, 200, metadataSelection.offer(releaseId, result, work, { fieldsOnly: mode !== undefined }));
         } catch (error) {
@@ -494,8 +592,23 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
               : '没有可用于联网的公开游戏名。请删掉路径、发布者备注或汉化组标记后重试。',
             SEARCH_BUSY: '已有一个联网搜索在进行，请稍候。',
             IMPORT_METADATA_UNAVAILABLE: '该入库审核已处理、已移入回收站或版本已变更。',
+            RESOURCE_POST_URL: '请输入受支持的作品链接。',
+            RESOURCE_POST_NOT_FOUND: '无法匿名读取这个资源帖：可能已删除、仅成员可见或需要登录。平台不会使用登录状态；可以改用标题、短标题或番号搜索。',
+            RESOURCE_POST_LOGIN_REQUIRED: '这个资源帖需要登录或验证码才能查看。平台不会使用任何登录状态；可以改用标题、短标题或番号搜索。',
+            RESOURCE_POST_RATE_LIMITED: '资源站暂时限制了访问频率，请稍后再试。',
+            RESOURCE_POST_TOO_LARGE: '资源帖页面超过允许的大小，已停止读取。',
+            RESOURCE_POST_TYPE: '资源帖返回的不是网页内容，已停止读取。',
+            RESOURCE_POST_TIMEOUT: '读取资源帖超时，请稍后再试。',
+            RESOURCE_POST_UNAVAILABLE: '资源站暂时不可用，请稍后再试。',
+            RESOURCE_POST_REDIRECT: '资源帖发生了不受支持的重定向，已停止读取。',
+            RESOURCE_POST_EMPTY: '资源帖没有可用的公开信息。',
           };
-          if (Object.hasOwn(messages, error?.code)) throw new ReviewError(messages[error.code], error.status, error.code);
+          if (Object.hasOwn(messages, error?.code)) {
+            const mapped = new ReviewError(messages[error.code], error.status, error.code);
+            // Auto-search failures may still know the planned query words; the panel prefills them.
+            if (Array.isArray(error.plannedTerms)) mapped.plannedTerms = error.plannedTerms;
+            throw mapped;
+          }
           throw error;
         }
       }
@@ -505,7 +618,10 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       }
       if (req.method === 'POST' && path === '/api/metadata/apply-fields') {
         assertCsrf(req);
-        return json(res, 200, { ok: true, ...await metadataSelection.applyMetadata(await readBody(req)) });
+        const result = await metadataSelection.applyMetadata(await readBody(req));
+        markWorkMetadataReviewAppliedIfComplete(db, result.workId);
+        touchMetadataReviewedAt(db);
+        return json(res, 200, { ok: true, ...result });
       }
       if (req.method === 'POST' && path === '/api/metadata/apply-description') {
         assertCsrf(req);
@@ -741,7 +857,7 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       if (req.method === 'GET' && path === '/api/archive-status') {
         if (!dbPath) throw new ReviewError('当前服务没有数据库路径，无法做归档对账；请用 --db 启动', 503, 'ARCHIVE_STATUS_UNAVAILABLE');
         let report;
-        try { report = archiveStatus(dbPath, { archivedPath: archivedFile }); }
+        try { report = archiveStatus(dbPath, { archivedPath }); }
         catch (error) { throw new ReviewError(error?.message || '归档对账失败', 409, error?.code || 'ARCHIVE_STATUS_FAILED'); }
         if (url.searchParams.get('format') === 'csv') {
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="archive-status.csv"' });
@@ -753,7 +869,7 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       }
       if (req.method === 'GET' && path === '/api/archive-check') {
         try {
-          return json(res, 200, checkArchived(archivedFile, url.searchParams.get('query') ?? ''));
+          return json(res, 200, checkArchived(archivedPath, url.searchParams.get('query') ?? ''));
         } catch (error) {
           throw new ReviewError(error?.message || '归档查询失败', 409, error?.code || 'ARCHIVE_QUERY_FAILED');
         }
@@ -858,15 +974,13 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       if (req.method === 'GET' && assets.has(path)) {
         const [file, type] = assets.get(path);
         // Older running servers also read assets from disk. Keep their UI from linking to an unavailable route.
-        const contents = file === 'ui/index.html'
-          ? readFileSync(join(base, file), 'utf8').replace('<a hidden data-metadata-batch-link', '<a data-metadata-batch-link')
-          : readFileSync(join(base, file));
-        res.writeHead(200, { 'Content-Type': type });
+        const contents = readFileSync(join(base, file));
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
         res.end(contents);
         return;
       }
       if (req.method === 'GET' && path === '/favicon.ico') { res.writeHead(204); res.end(); return; }
-      if (req.method === 'POST' && (operations.has(path) || desktopRoutes.has(path) || path === '/api/dlsite/apply' || path === '/api/dlsite/auto-match/start' || path === '/api/save/import-package' || path === '/api/archive-drafts/apply' || path === '/api/import/direct' || path === '/api/export/games' || path === '/api/health/ignore')) {
+      if (req.method === 'POST' && (operations.has(path) || desktopRoutes.has(path) || path === '/api/dlsite/apply' || path === '/api/save/import-package' || path === '/api/archive-drafts/apply' || path === '/api/import/direct' || path === '/api/export/games' || path === '/api/scan/root' || path === '/api/health/ignore')) {
         const supplied = req.headers['x-csrf-token'];
         if (req.headers.origin !== origin || typeof supplied !== 'string' || !/^[0-9a-f]{64}$/.test(supplied)
           || !timingSafeEqual(Buffer.from(token), Buffer.from(supplied))) throw apiError('复核令牌无效，请从本地页面刷新后重试', 403);
@@ -878,6 +992,24 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
           db.prepare('INSERT OR REPLACE INTO health_ignore(release_id,code,note) VALUES (?,?,?)')
             .run(releaseId, code, String(body?.note ?? '').slice(0, 500));
           return json(res, 200, { ok: true, releaseId, code });
+        }
+        if (path === '/api/scan/root') {
+          const root = String(body?.root ?? '').trim();
+          if (!/^[a-z]:[\\/]/i.test(root)) throw apiError('扫描库根需要盘符绝对路径。', 400);
+          let report;
+          try {
+            report = scanLibrary(root, { size: false });
+          } catch (error) {
+            throw new ReviewError(error?.message || '扫描库根失败。', 422, error?.code || 'SCAN_ROOT_FAILED');
+          }
+          const games = report.items.filter((item) => item.structure !== 'collection');
+          return json(res, 200, {
+            ok: true,
+            root,
+            count: games.length,
+            items: games.map((item) => ({ name: item.name, path: item.path, engineLabel: item.engineLabel, structure: item.structure })),
+            errors: report.errors.slice(0, 20),
+          });
         }
         if (path === '/api/import/direct') {
           if (body?.execute === true && body?.confirm !== true) throw apiError('直接导入需要确认', 409);
@@ -897,6 +1029,7 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
             throw error;
           }
           const importMetadataReleaseIds = result.results.filter(entry => entry.status === 'imported').map(entry => entry.releaseId);
+          if (importMetadataReleaseIds.length) recordImportBatch(db, importMetadataReleaseIds);
           if (importMetadataReleaseIds.length && body?.deferMetadata !== true) importMetadata.kick();
           return json(res, 200, { ok: true, ...result, importMetadataReleaseIds });
         }
@@ -921,24 +1054,15 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
           });
           return json(res, 200, { ok: true, imported: result.imported.length, targetReleaseId: result.release.releaseId });
         }
-        if (path === '/api/dlsite/auto-match/start') {
-          if (body?.confirm !== true) throw apiError('需要确认后才能启动批量匹配', 409);
-          if (!dbPath) throw apiError('批量匹配需要以 --db 启动服务', 409);
-          if (autoMatchChild && !autoMatchChild.killed) throw apiError('批量自动匹配正在运行，请稍后刷新报告', 409);
-          const script = fileURLToPath(new URL('./auto-match-batch.mjs', import.meta.url));
-          autoMatchChild = spawn(process.execPath, [script, '--db', dbPath, '--limit', '500', '--out', autoMatchReportPath], {
-            detached: true, stdio: 'ignore', windowsHide: true, cwd: OUT_DIR,
-          });
-          autoMatchChild.on('exit', () => { autoMatchChild = null; });
-          autoMatchChild.unref();
-          return json(res, 200, { ok: true, started: true });
-        }
         if (path === '/api/dlsite/apply') {
           if (!body || body.confirm !== true) throw apiError('需要确认后才能写入 DLsite 元数据/封面', 409);
-          return json(res, 200, { ok: true, ...(await applyDlsiteLookup(db, {
+          const result = await applyDlsiteLookup(db, {
             workId: Number(body.workId), rj: String(body.rj ?? ''),
             covers: body.covers !== false, tags: body.tags !== false,
-          })) });
+          });
+          markWorkMetadataReviewAppliedIfComplete(db, Number(body.workId));
+          touchMetadataReviewedAt(db);
+          return json(res, 200, { ok: true, ...result });
         }
         if (desktopRoutes.has(path)) {
           const result = await desktop.run(desktopRoutes.get(path), body);
@@ -952,6 +1076,7 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
             ? decideCandidate(db, body, { requireDuplicateReview: true })
             : commitBatch(db, body, { includeImportMetadataIds: true, requireDuplicateReview: true });
           const importMetadataReleaseIds = result.importMetadataReleaseIds ?? (result.releaseId ? [result.releaseId] : []);
+          if (importMetadataReleaseIds.length) recordImportBatch(db, importMetadataReleaseIds);
           if (importMetadataReleaseIds.length) importMetadata.kick();
           return json(res, 200, { ok: true, ...result, importMetadataReleaseIds });
         }
@@ -960,7 +1085,9 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       return json(res, 404, { error: '页面不存在' });
     } catch (error) {
       if (error instanceof ReviewError) {
-        return json(res, error.status, { error: error.message, code: error.code, ...(error.workId && { workId: error.workId }) });
+        return json(res, error.status, { error: error.message, code: error.code,
+          ...(Array.isArray(error.plannedTerms) && { plannedTerms: error.plannedTerms }),
+          ...(error.workId && { workId: error.workId }) });
       }
       if (typeof error?.code === 'string' && error.code.startsWith('DLSITE_')) {
         return json(res, error.code === 'DLSITE_REGION_BLOCKED' ? 409 : 502,
@@ -995,7 +1122,8 @@ async function main() {
     return;
   }
   if (values['open-browser'] && (!values['desktop-actions'] || values['import-only'] || process.platform !== 'win32')) throw new Error('--open-browser 需要 Windows 桌面服务模式');
-  const path = resolve(values.db ?? join(base, 'out', 'review-panel.db'));
+  mkdirSync(APP_DATA, { recursive: true });
+  const path = resolve(values.db ?? join(APP_DATA, 'library.db'));
   if (!/\.db$/i.test(path)) throw new Error('数据库需要独立的 .db 文件');
   const port = Number(values.port ?? 8647);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口无效');
@@ -1019,7 +1147,7 @@ async function main() {
     if (audit) console.log('MTool 复核种子：', importMtoolAudit(db, audit));
     console.log('复核状态：', loadState(db).counts);
     if (values['import-only']) { db.close(); return; }
-    const server = createReviewServer(db, { desktop: { enabled: values['desktop-actions'] === true }, dbPath: path });
+    const server = createReviewServer(db, { desktop: { enabled: values['desktop-actions'] === true }, dbPath: path, dataDir: APP_DATA });
     await new Promise((done, fail) => {
       server.once('error', fail);
       server.listen(port, '127.0.0.1', () => { server.removeListener('error', fail); done(); });

@@ -197,8 +197,7 @@ async function main() {
     console.log('用法：node src/archive-status.mjs --db <独立.db> [--archived state/archived_games.json] [--csv <文件>] [--md <文件>]');
     return 0;
   }
-  if (!values.archived) { console.error('需要 --archived <MTool归档清单.json>（或设置 GAME_LIBRARY_ARCHIVED）'); return 1; }
-  const report = archiveStatus(values.db, { archivedPath: values.archived });
+  const report = archiveStatus(values.db, { archivedPath: values.archived ?? process.env.GAME_LIBRARY_ARCHIVED ?? '' });
   console.log(`库有+盘有 ${report.counts.both}　库有+盘无 ${report.counts.libOnly}　盘有+库无 ${report.counts.diskOnly}　仅平台库有 ${report.counts.dbOnly}`);
   if (values.csv) { writeFileSync(resolve(values.csv), archiveStatusCsv(report), 'utf8'); console.log(`CSV：${resolve(values.csv)}`); }
   if (values.md) { writeFileSync(resolve(values.md), archiveStatusMarkdown(report), 'utf8'); console.log(`Markdown：${resolve(values.md)}`); }

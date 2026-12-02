@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep, win32 } from 'node:path';
+import { ReviewError } from './review-store.mjs';
 
 export function normalizeTitle(value) {
   return String(value ?? '')
@@ -158,10 +159,21 @@ const groupMarker = (group) => createHash('sha256').update(JSON.stringify([
 ])).digest('hex');
 
 export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOLD, includeKeepState = false } = {}) {
+  const ignoredRows = (() => {
+    try {
+      return db.prepare(`SELECT id,group_key AS groupKey,work_ids AS workIds,title,reason,created_at AS createdAt
+        FROM duplicate_ignore ORDER BY id DESC`).all();
+    } catch { return []; }
+  })();
+  const ignoredKeys = new Set(ignoredRows.map((row) => row.groupKey));
   const works = db.prepare(`SELECT w.id,w.display_name AS displayName,w.title_jp AS titleJp,w.title_cn_raw AS titleCn,
       w.rj_code AS rj,w.circle,w.cover_path AS coverPath,w.created_at AS createdAt,
-      (SELECT count(*) FROM release r WHERE r.work_id=w.id) AS releaseCount
-    FROM work w ORDER BY w.id`).all();
+      (SELECT count(*) FROM release r WHERE r.work_id=w.id AND NOT EXISTS (SELECT 1 FROM release_trash t
+        WHERE t.release_id=r.id AND t.restored_at IS NULL)) AS releaseCount
+    FROM work w
+    WHERE EXISTS (SELECT 1 FROM release r WHERE r.work_id=w.id AND NOT EXISTS (SELECT 1 FROM release_trash t
+      WHERE t.release_id=r.id AND t.restored_at IS NULL))
+    ORDER BY w.id`).all();
   const workById = new Map(works.map((work) => [work.id, work]));
   const releases = db.prepare(`SELECT r.id,r.work_id AS workId,r.library_root_id AS libraryRootId,
       r.rel_path AS relPath,r.exe_rel AS exe,r.engine,r.size_bytes AS sizeBytes,r.platform,r.status,
@@ -178,6 +190,8 @@ export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOL
   for (const release of releases) {
     if (!byWork.has(release.workId)) byWork.set(release.workId, []);
     byWork.get(release.workId).push(release);
+    // 已移入回收站的登记不算重复证据：手动保留一个版本后，这一组应立即消失。
+    if (release.openTrashId !== null) continue;
     const path = registeredPath(release.root, release.relPath);
     if (!path) continue;
     if (!byPath.has(path)) byPath.set(path, []);
@@ -225,8 +239,9 @@ export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOL
   }
   duplicates.sort((a, b) => b.workIds.length - a.workIds.length || b.score - a.score);
   for (const group of [...duplicates, ...hiddenTitleGroups]) group.groupId = groupMarker(group);
+  const visible = duplicates.filter((group) => !ignoredKeys.has(group.groupId));
   const overlapWith = [...duplicates, ...hiddenTitleGroups];
-  return { totalWorks: works.length, totalGroups: duplicates.length, groups: duplicates.map((group) => {
+  return { totalWorks: works.length, totalGroups: visible.length, groups: visible.map((group) => {
     const { key, reason, score, groupId, workIds, memberIds } = group;
     const members = memberIds ? new Set(memberIds) : null;
     const otherGroupIds = overlapWith.filter((other) => {
@@ -263,5 +278,35 @@ export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOL
       keepBlockedReason: keepChoices.length < 2 ? '当前组不足两个有明确重复证据的未回收版本；未判明的版本不在操作范围内。' : null,
       hasOverlap: otherGroupIds.length > 0,
       ...(includeKeepState ? { keepState: [otherGroupIds, releaseState] } : {}) };
-  }) };
+  }),
+  ignoredGroups: ignoredRows.map((row) => ({
+    id: row.id,
+    groupId: row.groupKey,
+    title: row.title ?? '',
+    reason: row.reason ?? '',
+    createdAt: row.createdAt,
+    workIds: (() => { try { const parsed = JSON.parse(row.workIds); return Array.isArray(parsed) ? parsed : []; } catch { return []; } })(),
+  })),
+  ignoredCount: ignoredRows.length };
+}
+
+// “确认并非重复”：只记录判断，重复检测不再提示这一组；不合并、不删除、不移动任何数据。
+export function ignoreDuplicateGroup(db, { groupId, workIds, title, reason, confirm } = {}) {
+  const key = typeof groupId === 'string' ? groupId.trim() : '';
+  if (!/^[A-Za-z0-9:_-]{4,120}$/u.test(key)) throw new ReviewError('重复组编号无效，请刷新后重试。', 400, 'INVALID_DUPLICATE_GROUP');
+  if (confirm !== true) throw new ReviewError('标记“并非重复”前需要明确确认。', 409, 'CONFIRM_REQUIRED');
+  const ids = Array.isArray(workIds) ? [...new Set(workIds.filter((id) => Number.isSafeInteger(id) && id > 0))] : [];
+  const text = typeof title === 'string' ? title.replace(/[\u0000-\u001F\u007F]/gu, ' ').trim().slice(0, 200) : '';
+  const reasonText = typeof reason === 'string' ? reason.replace(/[\u0000-\u001F\u007F]/gu, ' ').trim().slice(0, 40) : '';
+  db.prepare(`INSERT INTO duplicate_ignore(group_key,work_ids,title,reason) VALUES(?,?,?,?)
+    ON CONFLICT(group_key) DO UPDATE SET work_ids=excluded.work_ids,title=excluded.title,reason=excluded.reason,
+      created_at=datetime('now','localtime')`).run(key, JSON.stringify(ids), text, reasonText);
+  const row = db.prepare('SELECT id,group_key AS groupId,work_ids AS workIds,title,reason,created_at AS createdAt FROM duplicate_ignore WHERE group_key=?').get(key);
+  return { ok: true, ignored: { ...row, workIds: ids } };
+}
+
+export function restoreDuplicateGroup(db, { id } = {}) {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new ReviewError('忽略记录编号无效。', 400, 'INVALID_DUPLICATE_IGNORE');
+  const result = db.prepare('DELETE FROM duplicate_ignore WHERE id=?').run(id);
+  return { ok: true, removed: Number(result.changes) };
 }

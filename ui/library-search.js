@@ -1,4 +1,15 @@
 const normalize = (value) => value.normalize('NFKC').toLowerCase().replaceAll('\\', '/');
+const hasText = (value) => typeof value === 'string' && Boolean(value.trim());
+
+export function workDisplayName(item, scope, { automatic = false } = {}) {
+  const fallback = scope === 'cover'
+    ? [item.titleCn, item.titleCnRaw]
+    : [item.titleJp];
+  const manual = scope === 'cover' ? item.manualCoverName : item.manualDetailName;
+  return [automatic ? null : manual, ...fallback, item.displayName, item.relPath].find(hasText) ?? '未命名条目';
+}
+
+const MANUAL_NAME_FIELDS = [['封面/列表名', 'manualCoverName'], ['详情标题', 'manualDetailName']];
 
 export function searchWords(query) {
   return [...new Set(normalize(query).trim().split(/\s+/).filter(Boolean))];
@@ -106,7 +117,10 @@ export function pinyinInitials(value, dictionary) {
 }
 
 export function indexRelease(item, translation, category, engine, dictionary) {
+  const names = MANUAL_NAME_FIELDS.map(([label, key]) => [label, item[key]]);
+  const manualNames = names.map(([, value]) => value);
   const fields = [
+    ...names,
     ['作品名', item.displayName], ['日文原名', item.titleJp], ['中文名', item.titleCn],
     ['原中文名', item.titleCnRaw === item.titleCn ? null : item.titleCnRaw],
     ['RJ_日文原名', item.rj && item.titleJp ? `${item.rj}_${item.titleJp}` : null],
@@ -116,10 +130,10 @@ export function indexRelease(item, translation, category, engine, dictionary) {
     ['完整目录', [item.root, item.relPath].filter(Boolean).join('\\')], ['入口', item.exeRel]
   ].filter(([, value]) => typeof value === 'string' && value.trim());
   return fields.map(([label, value]) => ({ label, value, text: normalize(value) })).concat(
-    [...new Set([item.displayName, item.titleJp, item.titleCn, item.titleCnRaw, item.alias].filter(Boolean))]
+    [...new Set([item.displayName, item.titleJp, item.titleCn, item.titleCnRaw, item.alias, ...manualNames].filter(hasText))]
       .map((title) => pinyinInitials(title, dictionary)).filter(Boolean)
       .map((value) => ({ label: '拼音首字母', value, text: value, pinyin: true })),
-    [...new Set([item.displayName, item.titleJp, item.alias].filter(Boolean))]
+    [...new Set([item.displayName, item.titleJp, item.alias, ...manualNames].filter(hasText))]
       .filter((title) => /[ぁ-んァ-ヶー]/.test(title))
       .map((title) => ({ label: '罗马字', value: kanaToRomaji(title) }))
       .filter((entry) => /[a-z]/.test(entry.value))

@@ -63,6 +63,17 @@ export function openLibrary(path) {
     if (!workColumns.has('cover_origin')) db.exec('ALTER TABLE work ADD COLUMN cover_origin TEXT');
     if (!workColumns.has('description')) db.exec('ALTER TABLE work ADD COLUMN description TEXT');
     if (!workColumns.has('description_source')) db.exec('ALTER TABLE work ADD COLUMN description_source TEXT');
+    if (!workColumns.has('metadata_hidden')) db.exec('ALTER TABLE work ADD COLUMN metadata_hidden INTEGER NOT NULL DEFAULT 0');
+    if (!workColumns.has('metadata_postponed')) db.exec('ALTER TABLE work ADD COLUMN metadata_postponed INTEGER NOT NULL DEFAULT 0');
+    if (!workColumns.has('metadata_hidden_at')) db.exec('ALTER TABLE work ADD COLUMN metadata_hidden_at TEXT');
+    if (!workColumns.has('metadata_postponed_at')) db.exec('ALTER TABLE work ADD COLUMN metadata_postponed_at TEXT');
+    if (!workColumns.has('import_batch_id')) db.exec('ALTER TABLE work ADD COLUMN import_batch_id TEXT');
+    // 手工命名只覆盖对应界面，不改显示名、原名或旧版全局锁。
+    if (!workColumns.has('manual_cover_name') || !workColumns.has('manual_detail_name')) transaction(db, () => {
+      const columns = new Set(db.prepare('PRAGMA table_info(work)').all().map((column) => column.name));
+      if (!columns.has('manual_cover_name')) db.exec('ALTER TABLE work ADD COLUMN manual_cover_name TEXT');
+      if (!columns.has('manual_detail_name')) db.exec('ALTER TABLE work ADD COLUMN manual_detail_name TEXT');
+    });
     const detailColumns = new Set(db.prepare('PRAGMA table_info(candidate_detail)').all().map((column) => column.name));
     if (!detailColumns.has('game_type')) db.exec('ALTER TABLE candidate_detail ADD COLUMN game_type TEXT');
     if (!detailColumns.has('draft_id')) db.exec('ALTER TABLE candidate_detail ADD COLUMN draft_id INTEGER');
@@ -78,14 +89,8 @@ export function openLibrary(path) {
     if (!releaseColumns.has('launch_args')) db.exec('ALTER TABLE release ADD COLUMN launch_args TEXT');
     if (!releaseColumns.has('launch_workdir_rel')) db.exec('ALTER TABLE release ADD COLUMN launch_workdir_rel TEXT');
     if (!preexisting) transaction(db, () => {
-      // 新库从空库开始：只预置翻译状态选项。需要预登记库根时显式传入环境变量，
-      // 不把开发机或生产机的库路径写进公开版本。
       db.exec(`INSERT OR IGNORE INTO ts_option (label, sort, visible, is_builtin, color) VALUES
         ('生肉',10,1,1,'#c92a2a'),('AI汉化',20,1,1,'#1971c2'),('汉化',30,1,1,'#2b8a3e');`);
-      const seedRoot = process.env.GAME_LIBRARY_DEFAULT_ROOT?.trim();
-      if (seedRoot && /^[a-z]:[\\/]/i.test(seedRoot)) {
-        db.prepare("INSERT OR IGNORE INTO library_root (label,path,is_default) VALUES ('主库',?,1)").run(seedRoot);
-      }
     });
     return db;
   } catch (error) { db.close(); throw error; }
@@ -369,6 +374,7 @@ export function loadState(db) {
         title: m?.titleCn || m?.title || result.hint?.title || null, choice: Boolean(m) } });
   }
   const releases = db.prepare(`SELECT r.id,w.id AS workId,w.display_name AS displayName,w.title_jp AS titleJp,w.rj_code AS rj,
+    w.manual_cover_name AS manualCoverName,w.manual_detail_name AS manualDetailName,
     w.title_cn_raw AS titleCnRaw,w.alias,w.circle,w.note,w.release_date AS releaseDate,
     w.favorite,w.rating,w.manual_order AS manualOrder,w.series_id AS seriesId,w.chapter_no AS chapterNo,w.chapter_label AS chapterLabel,w.content_type AS contentType,w.description,w.description_source AS descriptionSource,
     w.cover_path AS coverPath,w.cover_source AS coverSource,
@@ -398,6 +404,8 @@ export function loadState(db) {
       target: entry.kind === 'in_game' ? 'in_game' : 'external', detectedBy: entry.detectedBy ?? null });
   }
   for (const release of releases) {
+    release.coverNameLocked = release.manualCoverName !== null;
+    release.detailNameLocked = release.manualDetailName !== null;
     release.titleCn = release.titleCnRaw ? t2s(release.titleCnRaw) : null;
     release.descriptionIsLegacyJapanese = isLegacyJapaneseDescription(release.description, release.descriptionSource);
     const stored = launchesByRelease.get(release.id) ?? [];
@@ -409,12 +417,13 @@ export function loadState(db) {
     release.saveLocations = savesByRelease.get(release.id) ?? [];
   }
   const playByRelease = new Map(db.prepare(`SELECT release_id AS releaseId,count(*) AS playCount,sum(seconds) AS totalSeconds,
-      max(start_at) AS lastPlayedAt,sum(CASE WHEN end_at IS NULL THEN 1 ELSE 0 END) AS runningCount
+      min(start_at) AS firstPlayedAt,max(start_at) AS lastPlayedAt,sum(CASE WHEN end_at IS NULL THEN 1 ELSE 0 END) AS runningCount
     FROM play_session GROUP BY release_id`).all().map((row) => [row.releaseId, row]));
   for (const release of releases) {
     const play = playByRelease.get(release.id);
     release.playCount = Number(play?.playCount ?? 0);
     release.totalSeconds = Number(play?.totalSeconds ?? 0);
+    release.firstPlayedAt = play?.firstPlayedAt ?? null;
     release.lastPlayedAt = play?.lastPlayedAt ?? null;
     release.playing = Number(play?.runningCount ?? 0) > 0;
   }
@@ -681,6 +690,35 @@ export function editWorkName(db, { workId, displayName } = {}) {
     db.prepare("INSERT INTO edit_history(target,target_id,field,old_value,new_value) VALUES ('work',?,'display_name',?,?)")
       .run(workId, work.displayName, name);
     return { changed: 1 };
+  });
+}
+
+export function editWorkDisplayName(db, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || !['workId', 'scope', 'name'].every((key) => Object.hasOwn(input, key))
+    || Object.keys(input).length !== 3) throw bad('需要作品编号、命名范围和显示名');
+  const { workId, scope, name: requestedName } = input;
+  if (!idValue(workId)) throw bad('作品编号无效');
+  if (scope !== 'cover' && scope !== 'detail') throw bad('命名范围必须是封面或详情');
+  let name = null;
+  if (requestedName !== null) {
+    if (typeof requestedName !== 'string' || /[\x00-\x1f\x7f-\x9f\u2028\u2029]|[\ud800-\udfff]/u.test(requestedName)) {
+      throw bad('显示名必须为不含控制字符的单行文本，或用 null 清除');
+    }
+    name = requestedName.trim();
+    if (!name || name.length > 200) throw bad('显示名需要 1–200 个字符');
+  }
+  const field = scope === 'cover' ? 'manual_cover_name' : 'manual_detail_name';
+  return transaction(db, () => {
+    const work = db.prepare(`SELECT ${field} AS name FROM work WHERE id=?`).get(workId);
+    if (!work) throw new ReviewError('作品不存在或已变动，请刷新列表', 404);
+    const changed = Number(work.name !== name);
+    if (changed) {
+      db.prepare(`UPDATE work SET ${field}=?,updated_at=datetime('now','localtime') WHERE id=?`).run(name, workId);
+      db.prepare("INSERT INTO edit_history(target,target_id,field,old_value,new_value) VALUES ('work',?,?,?,?)")
+        .run(workId, field, work.name, name);
+    }
+    return { changed, workId, scope, name };
   });
 }
 

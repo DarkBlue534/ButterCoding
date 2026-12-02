@@ -3,12 +3,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { detectImageType, MAX_COVER_BYTES, resolveCoverRoot, stageMetadataCover } from './cover.mjs';
 import { ReviewError, transaction } from './review-store.mjs';
 import { canApplyImportMetadata, completeImportMetadata } from './import-metadata-queue.mjs';
+import { resourcePostImageUrl } from './resource-post.mjs';
 
 const sourceIds = new Map([
   ['dlsite', /^(?:RJ|VJ)\d{6,8}$/u],
   ['steam', /^[1-9]\d{0,9}$/u],
   ['vndb', /^v[1-9]\d{0,9}$/u],
   ['bangumi', /^[1-9]\d{0,9}$/u],
+  ['source-post', /^post-[1-9]\d{3,11}$/u],
 ]);
 const columns = new Map([['titleJp', 'title_jp'], ['titleZh', 'title_cn_raw'], ['maker', 'circle'],
   ['releaseDate', 'release_date'], ['aliases', 'alias']]);
@@ -32,6 +34,7 @@ const validId = value => Number.isSafeInteger(value) && value > 0;
 const mimeByType = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 
 export function metadataCoverUrl(value, source) {
+  if (source === 'source-post') return resourcePostImageUrl(value);
   if (typeof value !== 'string' || value.length > 1200 || /[\\\p{Cc}]/u.test(value)) return null;
   try {
     const url = new URL(value);
@@ -49,13 +52,29 @@ export function metadataCoverUrl(value, source) {
 export async function downloadMetadataCover(value, { source, fetchImpl = fetch } = {}) {
   const url = metadataCoverUrl(value, source);
   if (!url) throw problem('该候选没有受支持的封面地址。', 400, 'METADATA_COVER_UNAVAILABLE');
+  // Resource-post images are served from a same-family CDN via a short redirect; follow it
+  // only while every hop still matches the resource-post image allowlist.
+  const followRedirects = source === 'source-post';
   const signal = AbortSignal.timeout(8000);
   let response, reader;
   const cancel = () => { try { void (reader ?? response?.body)?.cancel().catch(() => {}); } catch { /* best effort */ } };
   signal.addEventListener('abort', cancel, { once: true });
   try {
-    response = await fetchImpl(url, { signal, redirect: 'error', credentials: 'omit', headers: { accept: 'image/jpeg,image/png,image/webp' } });
-    if (!response.ok || response.status !== 200 || response.redirected || (response.url && response.url !== url)
+    let current = url;
+    const request = (target) => fetchImpl(target, { signal, redirect: followRedirects ? 'manual' : 'error', credentials: 'omit',
+      headers: { accept: 'image/jpeg,image/png,image/webp' } });
+    response = await request(current);
+    for (let hop = 0; followRedirects && [301, 302, 303, 307, 308].includes(response.status); hop += 1) {
+      if (hop >= 2) throw new Error();
+      const location = response.headers.get('location');
+      try { await response.body?.cancel(); } catch { /* ignore */ }
+      const next = location ? metadataCoverUrl(new URL(location, current).href, 'source-post') : null;
+      if (!next) throw new Error();
+      current = next;
+      response = await request(current);
+    }
+    if (!response.ok || response.status !== 200
+      || (!followRedirects && (response.redirected || (response.url && response.url !== url)))
       || !response.body || Number(response.headers.get('content-length')) > MAX_COVER_BYTES) throw new Error();
     reader = response.body.getReader();
     let buffer = Buffer.allocUnsafe(16 * 1024);
@@ -150,7 +169,11 @@ function fullDate(value) {
 }
 
 function candidateChoice(candidate) {
-  if (candidate?.verified !== true || typeof candidate.id !== 'string' || !sourceIds.get(candidate.source)?.test(candidate.id)) return null;
+  // A resource-post candidate is only usable when the user explicitly picks it; it is never
+  // treated as a verified storefront record and never binds an RJ number.
+  const fromPost = candidate?.source === 'source-post' && candidate.verified === false && candidate.match === 'post';
+  if (!fromPost && candidate?.verified !== true) return null;
+  if (typeof candidate.id !== 'string' || !sourceIds.get(candidate.source)?.test(candidate.id)) return null;
   const description = verifiedDescription(candidate);
   const values = Object.create(null);
   const cover = metadataCoverUrl(candidate.coverUrl, candidate.source);
