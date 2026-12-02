@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 // savedata-sources.mjs — 全CG存档多来源检索（只读搜索；下载由 savedata.mjs 或人工完成）
 //
 // 用法:
@@ -12,7 +12,7 @@
 //   seiya    https://seiya-saiga.com/save.html
 //
 // 说明: 这个工具只负责“哪些站有候选”，不自动写游戏目录；下载/校验仍走 savedata.mjs 或人工确认。
-import { closeBrowser, navTo, evaluate } from './cdp.mjs';
+import { navTo, evaluate } from './cdp.mjs';
 import { mkdirSync, writeFileSync, rmSync, readdirSync, statSync, existsSync, renameSync, cpSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, extname, dirname } from 'node:path';
@@ -27,9 +27,12 @@ const SEVEN = [
 ].find((p) => existsSync(p)) || '';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const norm = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+const SEARCH_FETCH_TIMEOUT_MS = 10000;
+const DOWNLOAD_TIMEOUT_MS = 120000;
+const searchSignal = () => AbortSignal.timeout(SEARCH_FETCH_TIMEOUT_MS);
 
 async function fetchText(url, referer = '', encoding = '') {
-  const r = await fetch(url, { headers: { 'user-agent': UA, ...(referer ? { referer } : {}) } });
+  const r = await fetch(url, { headers: { 'user-agent': UA, ...(referer ? { referer } : {}) }, signal: searchSignal() });
   if (!r.ok) throw new Error(`HTTP ${r.status} ${url}`);
   const buf = Buffer.from(await r.arrayBuffer());
   if (encoding) return new TextDecoder(encoding).decode(buf);
@@ -112,13 +115,17 @@ const SAGAOZ_PAGES = [
 async function searchSagaoz(keyword) {
   const site = 'https://sagaoz.net/savedata';
   const out = [];
-  for (const page of SAGAOZ_PAGES) {
-    let html;
-    try {
-      const r = await fetch(`${site}/${page}`, { headers: { 'user-agent': UA } });
-      if (!r.ok) continue;
-      html = new TextDecoder('shift_jis').decode(Buffer.from(await r.arrayBuffer()));
-    } catch { continue; }
+  // 11 个分页并行抓取；单页 10s 超时，避免一个慢页拖死整个搜索。
+  const pages = await Promise.allSettled(SAGAOZ_PAGES.map(async (page) => {
+    const r = await fetch(`${site}/${page}`, { headers: { 'user-agent': UA }, signal: searchSignal() });
+    if (!r.ok) return null;
+    return { page, html: new TextDecoder('shift_jis').decode(Buffer.from(await r.arrayBuffer())) };
+  }));
+  let readablePages = 0;
+  for (const result of pages) {
+    if (result.status !== 'fulfilled' || !result.value) continue;
+    readablePages += 1;
+    const { page, html } = result.value;
     for (const m of html.matchAll(/<TR>([\s\S]*?)<\/TR>/gi)) {
       const row = m[1];
       const hrefs = [...row.matchAll(/href="([^"]+\.(?:zip|rar|7z|lzh))"/gi)].map((x) => x[1]);
@@ -130,8 +137,8 @@ async function searchSagaoz(keyword) {
         saves: hrefs.map((h) => ({ url: new URL(h, `${site}/${page}`).href, label: 'sagaoz' })),
       });
     }
-    await sleep(80);
   }
+  if (!readablePages) throw new Error('Sagaoz 分页全部抓取失败');
   return out;
 }
 
@@ -161,19 +168,21 @@ async function searchSeiya(keyword) {
 
 const SOURCES = { doujin: searchDoujin, sakuriahe: searchSakuriahe, sagaoz: searchSagaoz, seiya: searchSeiya };
 
-async function searchAll(keyword, { source = '', rj = '' } = {}) {
+async function searchAll(keyword, { source = '', rj = '', emit = null } = {}) {
   const ids = source ? source.split(',').map((s) => s.trim()).filter(Boolean) : Object.keys(SOURCES);
   const results = [];
-  for (const id of ids) {
+  await Promise.allSettled(ids.map(async (id) => {
     const fn = SOURCES[id];
-    if (!fn) { results.push({ site: id, error: '未知来源' }); continue; }
+    if (!fn) { const row = { site: id, error: '未知来源' }; results.push(row); emit?.(row); return; }
     try {
       const rows = await fn(keyword, rj);
-      for (const row of rows) results.push(row);
+      for (const row of rows) { results.push(row); emit?.(row); }
     } catch (error) {
-      results.push({ site: id, error: error.message });
+      const row = { site: id, error: error.message };
+      results.push(row);
+      emit?.(row);
     }
-  }
+  }));
   return results;
 }
 
@@ -181,7 +190,7 @@ async function cmdFetch(url, { into, cn = '' } = {}) {
   if (!/^https?:\/\//.test(url || '')) throw new Error('fetch 需要直接存档 URL（从 search 的 SAVE 行复制）');
   if (!into) throw new Error('必须给 --into "<游戏目录>"');
   if (!SEVEN) throw new Error('找不到 7-Zip');
-  const r = await fetch(url, { headers: { 'user-agent': UA } });
+  const r = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!r.ok) throw new Error(`HTTP ${r.status} ${url}`);
   const contentType = r.headers.get('content-type') || '';
   const buf = Buffer.from(await r.arrayBuffer());
@@ -222,7 +231,6 @@ async function cmdFetch(url, { into, cn = '' } = {}) {
 }
 
 async function main() {
-  await closeBrowser();
   const [cmd, keyword, ...rest] = process.argv.slice(2);
   const opt = (name) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : ''; };
   if (cmd === 'fetch') {
@@ -234,16 +242,17 @@ async function main() {
     console.log('  node tools/savedata-sources.mjs fetch <存档URL> --into "<游戏目录>"');
     process.exit(2);
   }
-  const rows = await searchAll(keyword, { source: opt('source'), rj: opt('rj') });
   let n = 0;
-  for (const row of rows) {
-    if (row.error) { console.log(`[${row.site}] ERROR ${row.error}`); continue; }
-    n++;
+  const emit = (row) => {
+    if (row.error) { console.log(`[${row.site}] ERROR ${row.error}`); return; }
+    n += 1;
     console.log(`[${row.site}] ${row.title}`);
     console.log(`  ${row.permalink}`);
     for (const s of row.saves || []) console.log(`  SAVE ${s.label || ''} ${s.url}`);
-  }
+  };
+  // 每个来源完成就立即输出，父进程超时杀工具时仍能拿到已完成的候选。
+  await searchAll(keyword, { source: opt('source'), rj: opt('rj'), emit });
   if (!n) console.log('没有候选；请改用日文名主干、去版本号的标题，或补 --rj。');
 }
 
-main().then(async () => { await closeBrowser(); process.exit(0); }).catch(async (e) => { console.error(e.stack || e); await closeBrowser(); process.exit(1); });
+main().then(() => process.exit(0)).catch((e) => { console.error(e.stack || e); process.exit(1); });

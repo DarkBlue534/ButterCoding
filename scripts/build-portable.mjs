@@ -87,7 +87,7 @@ function collect() {
   for (const name of walk(join(ROOT, 'src'))) if (name.endsWith('.mjs')) add(`src/${name}`);
   for (const name of walk(join(ROOT, 'ui'))) add(`ui/${name}`);
   for (const name of walk(join(ROOT, 'data'))) add(`data/${name}`);
-  for (const name of walk(join(ROOT, 'tools'))) if (name.endsWith('.mjs')) add(`tools/${name}`);
+  for (const name of walk(join(ROOT, 'tools'))) if (name.endsWith('.mjs') || name.endsWith('.ps1')) add(`tools/${name}`);
   add('schema.sql');
   add('engines.json');
   add('启动 ButterCoding.cmd');

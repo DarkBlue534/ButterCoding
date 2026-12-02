@@ -23,7 +23,7 @@
 
 ## 下载与运行
 
-到 [Releases](../../releases) 下载 `ButterCoding-v1.1.0-win-x64.zip` 和对应 `.sha256`：
+到 [Releases](../../releases) 下载 `ButterCoding-v1.1.1-win-x64.zip` 和对应 `.sha256`：
 
 1. 核对 SHA-256（可选）。
 2. 把 ZIP **完整解压**到普通文件夹。
@@ -59,7 +59,7 @@
 要求 Node.js ≥ 24（构建脚本用标准库；发行包会内置 Node.js `v26.13.1`）。
 
 ```powershell
-npm run build      # 下载/校验固定 Node.js，生成 dist/ButterCoding-v1.1.0-win-x64.zip
+npm run build      # 下载/校验固定 Node.js，生成 dist/ButterCoding-v1.1.1-win-x64.zip
 npm run verify     # 复核文件清单、禁词、SHA256SUMS 与压缩包哈希
 ```
 

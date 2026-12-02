@@ -13,6 +13,7 @@ const REQUIRED = [
   'ui/index.html', 'ui/app.js', 'schema.sql', 'engines.json', 'LICENSE',
   '快速上手.md', '更新日志.md', '第三方许可.md', '外部归档接入.md',
   'examples/archive-client.mjs', 'PACKAGE-MANIFEST.json', 'SHA256SUMS.txt',
+  'tools/read-system-proxy.ps1',
 ];
 const FORBIDDEN_NAMES = [/^test\//, /^scripts\//, /^docs\//, /^pack\//, /^dist\//, /\.db$/, /\.zip$/, /\.png$/i];
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');

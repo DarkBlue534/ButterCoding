@@ -754,7 +754,11 @@ export function createSavedataSearch({
     try { result = await executor({ args, cwd: toolCwd, timeoutMs: timeout }); }
     catch (error) { throw fail('SAVEDATA_SOURCE_UNAVAILABLE', 502, `无法运行存档检索工具：${scrub(error?.message, 120)}`); }
     if (!result || typeof result !== 'object') throw fail('SAVEDATA_SOURCE_UNAVAILABLE', 502, '存档检索工具没有返回结果。');
-    if (result.timedOut) throw fail('SAVEDATA_TIMEOUT', 504, `存档检索工具超时（${Math.round(timeout / 1000)} 秒），请稍后重试。`);
+    if (result.timedOut) {
+      // 工具按来源即时输出；超时被杀时尽量保留已完成来源的部分结果。
+      if (String(result.stdout ?? '').trim()) return { ...result, partial: true };
+      throw fail('SAVEDATA_TIMEOUT', 504, `存档检索工具超时（${Math.round(timeout / 1000)} 秒），请稍后重试。`);
+    }
     if (result.overflow) throw fail('SAVEDATA_SOURCE_UNAVAILABLE', 502, '存档检索工具输出超过 1MB，已停止。');
     return result;
   }
@@ -775,8 +779,14 @@ export function createSavedataSearch({
         `存档检索工具退出码 ${result.code ?? '未知'}${hint ? `：${hint}` : '，请稍后重试。'}`);
     }
     const parsed = parseSavedataOutput(result.stdout, { rj });
+    if (result.partial) {
+      parsed.errors.unshift({ source: 'tool', message: '存档检索工具超时，以下为已完成来源的部分结果。' });
+    }
     await enrichCandidates(parsed.candidates, parsed.errors);
     const searchedAt = new Date().toISOString();
+    if (result.partial && !parsed.candidates.length) {
+      throw fail('SAVEDATA_TIMEOUT', 504, `存档检索工具超时（${Math.round(timeoutMs / 1000)} 秒），请稍后重试。`);
+    }
     if (!parsed.candidates.length) {
       if (parsed.erroredSources.size && SOURCE_IDS.every((id) => parsed.erroredSources.has(id))) {
         throw fail('SAVEDATA_SOURCE_UNAVAILABLE', 502, '所有存档来源都失败了，请稍后重试。');
@@ -807,6 +817,7 @@ export function createSavedataSearch({
     try {
       writeFileSync(join(stagedDir, STAGE_FILE), JSON.stringify(record, null, 2), 'utf8');
       const result = await runExecutor(['fetch', url, '--into', stagedDir], fetchTimeoutMs);
+      if (result.partial) throw fail('SAVEDATA_TIMEOUT', 504, '存档下载超时，未完成下载。');
       if (result.code !== 0) {
         const hint = tail(result.stderr || result.stdout);
         throw fail('SAVEDATA_FETCH_FAILED', 502,
