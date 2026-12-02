@@ -9,6 +9,7 @@
 | Node.js v26.13.1（Windows x64） | 运行本地服务 | MIT 及其附带的第三方许可（见原始 LICENSE） | 发行包 `runtime\node.exe`、`runtime\LICENSE`（由构建脚本下载并校验） |
 | OpenCC 简繁转换数据 | 中文字段转换 | Apache License 2.0 | `data\TSCharacters.txt`、`data\TSPhrases.txt`、`data\OpenCC-LICENSE.txt` |
 | pinyin-data | 拼音首字母搜索 | MIT | `data\pinyin-initials.json`、`data\pinyin-data-LICENSE.txt` |
+| 7-Zip | 解压全CG存档压缩包 | GNU LGPL + unRAR restriction（见 `tools\7z\License.txt`） | 发行包 `tools\7z\7z.exe`、`tools\7z\7z.dll` |
 
 Node.js 的完整许可见构建产物中的 `runtime\LICENSE`。这些数据只在本地读取，不会上传。
 

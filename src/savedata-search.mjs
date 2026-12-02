@@ -76,6 +76,16 @@ function tail(value, limit = 200) {
   return text.length > limit ? text.slice(-limit) : text;
 }
 
+// 工具失败时优先展示人类可读的错误行，而不是只截 Node 栈尾。
+function toolErrorHint(value, limit = 320) {
+  const raw = String(value ?? '').slice(0, 4000);
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const marked = lines.filter((line) => /^(?:[A-Za-z]*Error|ERROR):/u.test(line)).at(-1);
+  if (marked) return scrub(marked, limit);
+  const first = lines.find((line) => !/^(?:at\s|file:\/\/|[A-Za-z]:\\)/u.test(line));
+  return tail(first || raw, limit);
+}
+
 function optionalId(value, code, label) {
   if (value === undefined || value === null || value === '') return null;
   return positiveId(value, code, label);
@@ -774,7 +784,7 @@ export function createSavedataSearch({
     const args = ['search', query, ...(rj ? ['--rj', rj] : [])];
     const result = await runExecutor(args, timeoutMs);
     if (result.code !== 0) {
-      const hint = tail(result.stderr || result.stdout);
+      const hint = toolErrorHint(result.stderr || result.stdout);
       throw fail('SAVEDATA_SOURCE_UNAVAILABLE', 502,
         `存档检索工具退出码 ${result.code ?? '未知'}${hint ? `：${hint}` : '，请稍后重试。'}`);
     }
@@ -819,7 +829,7 @@ export function createSavedataSearch({
       const result = await runExecutor(['fetch', url, '--into', stagedDir], fetchTimeoutMs);
       if (result.partial) throw fail('SAVEDATA_TIMEOUT', 504, '存档下载超时，未完成下载。');
       if (result.code !== 0) {
-        const hint = tail(result.stderr || result.stdout);
+        const hint = toolErrorHint(result.stderr || result.stdout);
         throw fail('SAVEDATA_FETCH_FAILED', 502,
           `存档下载/解压失败${hint ? `：${hint}` : '，请稍后重试。'}`);
       }

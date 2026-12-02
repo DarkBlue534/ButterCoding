@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/147 Safari/537.36';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SEVEN = [
+  join(HERE, '7z', '7z.exe'),
   'C:\\Program Files\\7-Zip\\7z.exe',
   'C:\\Program Files (x86)\\7-Zip\\7z.exe',
   join(HERE, '7z-zstd', '7z.exe'),
@@ -189,7 +190,7 @@ async function searchAll(keyword, { source = '', rj = '', emit = null } = {}) {
 async function cmdFetch(url, { into, cn = '' } = {}) {
   if (!/^https?:\/\//.test(url || '')) throw new Error('fetch 需要直接存档 URL（从 search 的 SAVE 行复制）');
   if (!into) throw new Error('必须给 --into "<游戏目录>"');
-  if (!SEVEN) throw new Error('找不到 7-Zip');
+  if (!SEVEN) throw new Error('缺少 7-Zip 解压组件：请重新解压完整安装包（tools/7z），或安装 7-Zip。');
   const r = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!r.ok) throw new Error(`HTTP ${r.status} ${url}`);
   const contentType = r.headers.get('content-type') || '';
@@ -255,4 +256,9 @@ async function main() {
   if (!n) console.log('没有候选；请改用日文名主干、去版本号的标题，或补 --rj。');
 }
 
-main().then(() => process.exit(0)).catch((e) => { console.error(e.stack || e); process.exit(1); });
+main().then(() => process.exit(0)).catch((e) => {
+  // Keep the final line human-readable: the server truncates long stderr from the tail.
+  console.error(e.stack || e);
+  console.error(`ERROR: ${e?.message || e}`);
+  process.exit(1);
+});
