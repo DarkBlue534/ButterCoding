@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+﻿import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createReadStream, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -56,7 +56,7 @@ import { commitDuplicateKeep, previewDuplicateKeep } from './duplicate-keep.mjs'
 import { directImport } from './direct-import.mjs';
 import { exportGames } from './export-games.mjs';
 import { fetchWorkDescription } from './work-description.mjs';
-import { checkLaunchEntries } from './launch-check.mjs';
+import { checkLaunchEntries, rescanReleaseLaunch } from './launch-check.mjs';
 import { isFolderPickerPurpose, pickWindowsFolder, validateWindowsPickedFolder } from './windows-folder-picker.mjs';
 import { createSavedataSearch } from './savedata-search.mjs';
 import { scanLibrary } from './scan.mjs';
@@ -437,7 +437,15 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
         touchMetadataReviewedAt(db);
         return json(res, 200, { ok: true, workId, maker, releaseDate, titleCn, alias, description });
       }
-      if (req.method === 'GET' && path === '/api/launch-check') return json(res, 200, checkLaunchEntries(db));
+      if (req.method === 'GET' && path === '/api/launch-check') {
+        const releaseId = Number(url.searchParams.get('releaseId'));
+        return json(res, 200, checkLaunchEntries(db, { releaseId: Number.isSafeInteger(releaseId) && releaseId > 0 ? releaseId : null }));
+      }
+      if (req.method === 'POST' && path === '/api/release-launch/rescan') {
+        assertCsrf(req);
+        const body = (await readBody(req)) ?? {};
+        return json(res, 200, { ok: true, ...rescanReleaseLaunch(db, { releaseId: body.releaseId, relPath: body.relPath }) });
+      }
       if (req.method === 'POST' && path === '/api/folder-picker') {
         if (!pickFolder) throw new ReviewError('目录选择器仅在本机 Windows 桌面模式中可用。', 403, 'FOLDER_PICKER_DISABLED');
         assertCsrf(req);

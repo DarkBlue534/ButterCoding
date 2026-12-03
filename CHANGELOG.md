@@ -2,6 +2,12 @@
 
 ## v1.1.3（2026-12-03）
 
+### 版本登记完整性
+- 直接导入改用 `scanSingleCandidate(..., { size: true })`，并记录真实目录大小。
+- 扫描结果没有启动文件（`launchFiles`/`exe`）时直接拒绝导入，不复制、不写库，避免产生 `exe_rel=NULL`、无启动入口的“版本登记数据不完整”记录。
+- “启动检查 → 设为启动”改用新增的 `POST /api/release-launch/rescan`：重新扫描版本目录并写入 `exe_rel`、`install`、`release_launch`，可修复已有空入口版本。
+- `/api/launch-check` 支持 `releaseId` 过滤，便于单个版本重扫。
+
 ### 7-Zip ZS
 - 内置 7-Zip 从官方 7-Zip 26.05 替换为 [mcmilk 7-Zip ZS 26.05 / v1.5.7-R1](https://github.com/mcmilk/7-Zip-zstd/releases/tag/v26.05-v1.5.7-R1)，CLI 文件布局仍为 `tools/7z/7z.exe` + `7z.dll` + `License.txt`。
 - 额外支持 LZ4、LZ5、Zstd、Lizard、Brotli、Fast LZMA2 等压缩算法，用于解压普通 7-Zip 不支持的存档包。

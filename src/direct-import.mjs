@@ -1,4 +1,4 @@
-// direct-import.mjs —— 用户选中已有游戏目录后直接入库（单个/批量）
+﻿// direct-import.mjs —— 用户选中已有游戏目录后直接入库（单个/批量）
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolve, relative, basename, join, isAbsolute, sep, win32 } from 'node:path';
 import { cpSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
@@ -55,8 +55,11 @@ function planDirectories(rootRow, rootPath, realRoot, paths, moveFiles, checkDup
       if (outside && !moveFiles) throw new Error('目录不在所选库根内；勾选“复制文件到库内”后可复制（保留原目录）');
       if (outside && underRoot(relative(realSource, realRoot))) throw new Error('不能复制包含所选库根的目录');
 
-      const item = scanSingleCandidate(realSource);
+      const item = scanSingleCandidate(realSource, { size: true });
       if (item.structure === 'collection') throw new Error('扫描仍判断为合集，请拆分或改用候选复核');
+      if (!Array.isArray(item.launchFiles) || !item.launchFiles.length || !item.exe) {
+        throw new Error('扫描未识别启动文件。请确认游戏目录已完整复制/解压，再重新扫描导入；若仍无法识别，请使用候选复核或手动登记入口。');
+      }
       // The release remains the selected outer folder; the scanner's entries are inner-relative.
       const innerPrefix = item.structure === 'wrapped' ? relative(realSource, item.realPath) : '';
       if (item.structure === 'wrapped' && !underRoot(innerPrefix)) throw new Error('扫描到的内层目录不在游戏目录内');

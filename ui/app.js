@@ -1,4 +1,4 @@
-import { highlightParts, indexRelease, matchRelease, pinyinInitials, searchWords, workDisplayName } from './library-search.js';
+﻿import { highlightParts, indexRelease, matchRelease, pinyinInitials, searchWords, workDisplayName } from './library-search.js';
 
 const byId = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat('zh-CN');
@@ -5252,7 +5252,7 @@ async function runLaunchCheck() {
         selectValues(select, item.candidates.map((entry) => [entry.rel,
           `${entry.rel}${entry.suspicious ? '（可疑）' : ''}`]), item.candidates[0].rel, '');
         const save = makeButton('设为启动', 'button primary compact', () => {
-          mutate('/api/release-launch', { releaseId: item.releaseId, relPath: select.value }, '启动文件已保存。', {
+          mutate('/api/release-launch/rescan', { releaseId: item.releaseId, relPath: select.value }, '启动文件已保存。', {
             onSaved: () => runLaunchCheck(),
           });
         });
