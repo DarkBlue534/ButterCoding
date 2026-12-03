@@ -327,7 +327,7 @@ function responseErrorCode(status) {
 // Public REST first (works without login); fall back to the HTML page for older layouts.
 export async function readResourcePost(value, options = {}) {
   const target = parseResourcePostUrl(value);
-  if (!target) fail('RESOURCE_POST_URL', 400, '只支持受支持的作品链接。');
+  if (!target) fail('RESOURCE_POST_URL', 400, '请输入受支持的作品链接。');
   const { fetchImpl = fetch, timeoutMs = 8000, maxBytes = MAX_BYTES, maxRedirects = MAX_REDIRECTS } = options;
   const signal = AbortSignal.timeout(timeoutMs);
   const rest = await readRestPost(target, { fetchImpl, signal, maxBytes }).catch(() => null);

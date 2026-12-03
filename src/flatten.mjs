@@ -1,6 +1,6 @@
 // flatten.mjs —— 库根合并 / 扁平化迁移（需求 §7.14 F-1..F-8，D10）
 //
-// 目标：把多个分类目录（多个分类目录）合并成一个平铺大库根
+// 目标：把多个分类目录（Translated、RPG_C、Unity、ACT、GAL …）合并成一个平铺大库根
 // （平铺库根），分类只留在数据库字段里。本模块只做「计划 → 执行 → 回滚」的可逆实现，
 // CLI/server/UI 集成由 lead 负责。
 //
@@ -22,8 +22,9 @@ import {
   describeReleaseName, formatBackupTimestamp, parseDetail, probePath, readMtoolRecords,
   safeRelativePath, setMtoolChanges, sqliteTimestamp, updateMigrationLog, writeMigrationLog,
 } from './rename.mjs';
+import { assertNotDriveRoot, measureDirectory, moveDirectory, prepareTargetRoot } from './relocation.mjs';
+import { ensureLibraryRoot, updateReleaseLocation } from './release-placement.mjs';
 
-const MAX_SCAN_ENTRIES = 50000;
 const TITLE_MODES = new Set(['keep', 'dir', 'displayName']);
 
 export class FlattenError extends Error {
@@ -51,31 +52,8 @@ export const defaultLink = {
 };
 
 // 目录大小估算（只读；仅在 measureSize=true 且数据库没有 size_bytes 时使用）。
-function measureDirectory(path, fileSystem) {
-  let bytes = 0;
-  let files = 0;
-  let visited = 0;
-  const queue = [path];
-  while (queue.length) {
-    const dir = queue.pop();
-    let names;
-    try { names = fileSystem.readdir(dir); } catch { return null; }
-    for (const name of names) {
-      if (typeof name !== 'string') continue;
-      if (++visited > MAX_SCAN_ENTRIES) return null;
-      const full = win32.join(dir, name);
-      let stat;
-      try { stat = fileSystem.stat(full); } catch { continue; }
-      if (stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) queue.push(full);
-      else if (stat.isFile()) {
-        files++;
-        bytes += Number(stat.size) || 0;
-      }
-    }
-  }
-  return { bytes, files };
-}
+// 实现已收敛到 relocation.mjs，plan 只负责调用。
+
 
 const flattenReleaseQuery = `SELECT r.id AS releaseId,r.work_id AS workId,r.library_root_id AS rootId,r.rel_path AS relPath,
     r.category,r.size_bytes AS sizeBytes,
@@ -86,10 +64,10 @@ const flattenReleaseQuery = `SELECT r.id AS releaseId,r.work_id AS workId,r.libr
   ORDER BY r.id`;
 
 function libraryRootPath(targetRoot) {
-  const parsed = win32.parse(targetRoot);
-  const parts = targetRoot.slice(parsed.root.length).split(/[\\/]/).filter(Boolean);
-  if (!parts.length) throw new FlattenError('目标库根不能是盘符根目录', 400, 'TARGET_ROOT_INVALID');
-  return targetRoot;
+  const target = absoluteDrivePath(targetRoot, '目标库根');
+  try { assertNotDriveRoot(target); }
+  catch { throw new FlattenError('目标库根不能是盘符根目录', 400, 'TARGET_ROOT_INVALID'); }
+  return target;
 }
 
 // F-1：完整预览。只读，不创建目标库根、不写任何表。
@@ -207,18 +185,6 @@ export function planFlatten(db, { targetRoot, fileSystem = defaultFileSystem, me
   };
 }
 
-function ensureLibraryRoot(db, path) {
-  const rows = db.prepare('SELECT id,path,mode FROM library_root').all();
-  const found = rows.find((row) => canonPath(row.path) === canonPath(path));
-  if (found) {
-    if (found.mode !== 'absolute') throw new FlattenError('目标库根已存在但不是绝对路径模式', 409, 'TARGET_ROOT_INVALID');
-    return Number(found.id);
-  }
-  const label = win32.basename(path) || path;
-  const info = db.prepare("INSERT INTO library_root(label,path,mode,is_default) VALUES (?,?,'absolute',0)").run(label, path);
-  return Number(info.lastInsertRowid);
-}
-
 const abortError = (message, { batchId, completed, entry, cause, code = 'FLATTEN_ABORTED' }) => {
   const suffix = cause?.message ? `（${cause.message}）` : '';
   return new FlattenError(`${message}${suffix}`, 500, code, { batchId, completed, failedEntry: entry, causeCode: cause?.code ?? null });
@@ -251,15 +217,10 @@ export function executeFlatten(db, {
     mtool = readMtoolRecords({ gameLibPath, fileSystem });
   }
 
-  let rootStat = probePath(fileSystem, targetPath);
-  if (rootStat && (rootStat.isSymbolicLink() || !rootStat.isDirectory())) {
-    throw new FlattenError(`目标库根已存在但不是普通目录：${targetPath}`, 409, 'TARGET_ROOT_INVALID');
-  }
-  if (!rootStat) {
-    try { fileSystem.mkdir(targetPath, { recursive: true }); }
-    catch (error) { throw new FlattenError(`无法创建目标库根：${targetPath}（${error?.code || error?.message || '失败'}）`, 500, 'TARGET_ROOT_WRITE'); }
-    rootStat = probePath(fileSystem, targetPath);
-    if (!rootStat || !rootStat.isDirectory()) throw new FlattenError(`目标库根创建后不可用：${targetPath}`, 500, 'TARGET_ROOT_WRITE');
+  try { prepareTargetRoot(targetPath, { fileSystem }); }
+  catch (error) {
+    throw error instanceof FlattenError ? error
+      : new FlattenError(error?.message || `无法创建目标库根：${targetPath}`, error?.status || 500, error?.code || 'TARGET_ROOT_WRITE');
   }
   const rootId = ensureLibraryRoot(db, targetPath);
 
@@ -318,7 +279,7 @@ export function executeFlatten(db, {
     };
 
     try {
-      fileSystem.rename(entry.oldPath, entry.targetPath);
+      moveDirectory(entry.oldPath, entry.targetPath, { mode: 'rename', fileSystem });
     } catch (error) {
       writeMigrationLog(db, {
         op: 'flatten', target: `release:${entry.releaseId}`, from: entry.oldPath, to: entry.targetPath,
@@ -330,11 +291,9 @@ export function executeFlatten(db, {
     detail.moved = true;
 
     try {
-      const info = db.prepare('UPDATE release SET library_root_id=?, rel_path=?, updated_at=? WHERE id=?')
-        .run(rootId, entry.targetName, stamp, entry.releaseId);
-      if (info.changes !== 1) throw new Error('release 行已不存在');
+      updateReleaseLocation(db, entry.releaseId, rootId, entry.targetName, { updatedAt: stamp });
     } catch (error) {
-      try { fileSystem.rename(entry.targetPath, entry.oldPath); } catch { /* best effort */ }
+      try { moveDirectory(entry.targetPath, entry.oldPath, { mode: 'rename', fileSystem }); } catch { /* best effort */ }
       throw abortError('移动后更新数据库失败，已把该目录移回', { batchId, completed: moved, entry, cause: error, code: 'FLATTEN_DB_FAILED' });
     }
     const logId = writeMigrationLog(db, {
@@ -431,7 +390,7 @@ export function rollbackFlatten(db, { batchId, fileSystem = defaultFileSystem, l
         continue;
       }
       fileSystem.mkdir(win32.dirname(detail.oldPath), { recursive: true });
-      fileSystem.rename(detail.newPath, detail.oldPath);
+      moveDirectory(detail.newPath, detail.oldPath, { mode: 'rename', fileSystem });
     } catch (error) {
       failures.push({ logId: row.id, releaseId: detail.releaseId ?? null, error: `移动回旧位置失败：${error?.message || error}` });
       continue;
@@ -439,11 +398,10 @@ export function rollbackFlatten(db, { batchId, fileSystem = defaultFileSystem, l
     let dbRestored = false;
     if (Number.isSafeInteger(detail.releaseId) && detail.releaseId > 0) {
       try {
-        const info = db.prepare('UPDATE release SET library_root_id=?, rel_path=?, updated_at=? WHERE id=?')
-          .run(detail.oldRootId, detail.oldRelPath, stamp, detail.releaseId);
-        dbRestored = info.changes === 1;
-        if (!dbRestored) failures.push({ logId: row.id, releaseId: detail.releaseId, error: 'release 行已不存在，只还原了目录' });
+        updateReleaseLocation(db, detail.releaseId, detail.oldRootId, detail.oldRelPath, { updatedAt: stamp });
+        dbRestored = true;
       } catch (error) {
+        dbRestored = false;
         failures.push({ logId: row.id, releaseId: detail.releaseId, error: `数据库还原失败：${error?.message || error}` });
       }
     } else {

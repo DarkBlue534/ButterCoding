@@ -249,9 +249,6 @@ function steamSearchRows(text, status) {
       || /\bid\s*=\s*["'](?:captchaForm|challenge-form)["']/iu.test(text)) {
     throw failure('ACCESS_DENIED', 403);
   }
-  // Steam omits the search_resultsRows container entirely when there are zero
-  // matches. That is a valid empty result, not a malformed upstream response.
-  if (/class\s*=\s*["'][^"']*search_results_count[^"']*["'][^>]*>[\s\S]{0,80}?\b0\s+results?\b/iu.test(text)) return [];
   if (!/\bid\s*=\s*["']search_resultsRows["']/iu.test(text)) throw failure('INVALID_RESPONSE', status);
   const hits = [];
   const seen = new Set();

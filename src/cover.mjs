@@ -17,7 +17,7 @@
 
 import { randomBytes } from 'node:crypto';
 import {
-  closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync,
+  closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, writeSync,
 } from 'node:fs';
 import { win32 } from 'node:path';
@@ -361,7 +361,19 @@ export function saveCover(db, { workId, libraryRoot, data, fileSystem = defaultF
 }
 
 // 读取封面：只读校验路径与文件类型，返回可直接给界面的绝对路径；无封面/文件已丢失返回 null。
+
+// 优先在传入库根读取；库间转移后旧根没有文件时，自动在作品的其他库根中查找。
 export function readCover(db, { workId, libraryRoot, fileSystem = defaultFileSystem } = {}) {
+  const local = readCoverAtRoot(db, { workId, libraryRoot, fileSystem });
+  if (local) return local;
+  const fallback = resolveCoverRoot(db, workId, fileSystem);
+  if (fallback && canon(fallback) !== canon(libraryRoot)) {
+    return readCoverAtRoot(db, { workId, libraryRoot: fallback, fileSystem });
+  }
+  return null;
+}
+
+function readCoverAtRoot(db, { workId, libraryRoot, fileSystem = defaultFileSystem } = {}) {
   const work = workRow(db, workId);
   if (!work.coverPath) return null;
   const parsed = coverRelative(work.coverPath);
@@ -381,6 +393,56 @@ export function readCover(db, { workId, libraryRoot, fileSystem = defaultFileSys
   }
   assertCoverFileSafe(target, stat, fileSystem);
   return { path: target, mime: MIME[parsed.ext], size: Number(stat.size) };
+}
+
+// 取作品关联库根。优先返回实际存在封面文件的根，避免库间转移后只认第一个版本根。
+export function resolveCoverRoot(db, workId, fileSystem = defaultFileSystem) {
+  if (!idValue(workId)) fail('作品编号无效');
+  const rows = db.prepare(`SELECT DISTINCT lr.id AS rootId,lr.path AS root
+    FROM release r JOIN library_root lr ON lr.id=r.library_root_id
+    WHERE r.work_id=? ORDER BY r.id`).all(workId);
+  if (!rows.length) return null;
+  const work = db.prepare('SELECT cover_path AS coverPath FROM work WHERE id=?').get(workId);
+  const parsed = work ? coverRelative(work.coverPath) : null;
+  if (parsed) {
+    for (const row of rows) {
+      const root = driveAbsolute(row.root);
+      if (!root) continue;
+      const target = win32.join(root, COVER_DIR, parsed.name);
+      try {
+        const stat = fileSystem.stat(target, { bigint: true });
+        if (stat.isFile()) return root;
+      } catch (error) {
+        if (error instanceof ReviewError) throw error;
+        if (!['ENOENT', 'ENOTDIR'].includes(error?.code) && error?.code) continue;
+      }
+    }
+  }
+  return rows[0].root;
+}
+
+// 把现有封面复制到目标库根的 _封面 目录；不覆盖已有文件，也不改 DB 的 cover_path。
+export function copyCoverToRoot(db, { workId, libraryRoot, fileSystem = defaultFileSystem } = {}) {
+  const work = workRow(db, workId);
+  if (!work.coverPath) return { copied: false, reason: 'no_cover', coverPath: null };
+  const parsed = coverRelative(work.coverPath);
+  if (!parsed) fail('封面路径无效或不安全（只允许 _封面\\<文件名>）', 'COVER_PATH_UNSAFE', 409);
+  const sourceRoot = resolveCoverRoot(db, workId, fileSystem);
+  if (!sourceRoot) fail('该作品没有已入库版本，无法复制封面', 'COVER_NO_RELEASE', 409);
+  const source = readCover(db, { workId, libraryRoot: sourceRoot, fileSystem });
+  if (!source) return { copied: false, reason: 'cover_missing', coverPath: work.coverPath };
+  const root = checkedRoot(libraryRoot, fileSystem);
+  const dir = ensureCoverDirectory(root, fileSystem);
+  const target = win32.join(dir, parsed.name);
+  if (inspectReplaceTarget(target, fileSystem)) {
+    return { copied: false, reason: 'target_exists', coverPath: work.coverPath, path: target };
+  }
+  let data;
+  try { data = fileSystem.readFile ? fileSystem.readFile(source.path) : readFileSync(source.path); }
+  catch (error) { fail(`无法读取封面文件：${source.path}（${error?.code || '读取失败'}）`, 'COVER_READ', 500); }
+  try { fileSystem.writeNewFile(target, data); }
+  catch (error) { fail(`无法复制封面文件：${target}（${error?.code || '写入失败'}）`, 'COVER_WRITE', 500); }
+  return { copied: true, coverPath: work.coverPath, path: target, bytes: data.length };
 }
 
 // 删除封面文件并清空 work.cover_path / cover_source；文件已丢失时仍清空数据库记录。
@@ -419,10 +481,3 @@ export function removeCover(db, { workId, libraryRoot, fileSystem = defaultFileS
   return { changed: 1, coverPath };
 }
 
-// 取该作品任一已入库版本所属库根，供集成层（server / UI）决定封面目录。
-export function resolveCoverRoot(db, workId) {
-  if (!idValue(workId)) fail('作品编号无效');
-  const row = db.prepare(`SELECT lr.path AS root FROM release r
-    JOIN library_root lr ON lr.id=r.library_root_id WHERE r.work_id=? ORDER BY r.id LIMIT 1`).get(workId);
-  return row ? row.root : null;
-}

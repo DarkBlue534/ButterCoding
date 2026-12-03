@@ -965,7 +965,8 @@ body {
 .import-folder-chip { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: #f6fbf7; }
 .import-folder-chip .path { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .82rem; }
 #import-export-query, #export-query { width: 100%; margin-bottom: 6px; }
-/* first-run test kit: hide internal-only tools */
+
+/* release shell: hide internal-only tools */
 [data-view="intake"], [data-view="mtool"], [data-view="migrate"],
 [data-goto-view="intake"], [data-goto-view="mtool"], [data-goto-view="migrate"],
 #view-intake, #view-mtool, #view-migrate { display: none !important; }

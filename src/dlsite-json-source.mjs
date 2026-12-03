@@ -1,4 +1,4 @@
-﻿// Public DLsite product JSON. Fixed routes only; never authenticate or retry around an access wall.
+// Public DLsite product JSON. Fixed routes only; never authenticate or retry around an access wall.
 import { normalizeProviderDescription, readBounded } from './game-search-network.mjs';
 
 const BASE = 'https://www.dlsite.com';
@@ -55,7 +55,7 @@ export function createDlsiteJsonSource({ timeoutMs = 20_000, fetchImpl = fetch, 
   // Older batch/automatic title discovery expects RJ only. Direct detail can verify an explicit VJ.
   const cache = new Map();
   const language = /^[a-z]{2}_[A-Z]{2}$/u.test(locale) ? locale : LOCALE;
-  const headers = { 'user-agent': 'ButterCoding/0.1 (local game library)', accept: 'application/json', 'accept-language': language.replace('_', '-'), connection: 'close', 'cache-control': 'no-cache' };
+  const headers = { 'user-agent': 'ButterCoding/0.1 (local game library)', accept: 'application/json', 'accept-language': language.replace('_', '-') };
   const request = async (section, params, operation) => {
     const url = new URL(`/${section}/api/=/product.json`, BASE);
     url.search = new URLSearchParams({ ...params, locale: language });

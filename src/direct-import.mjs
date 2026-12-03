@@ -1,9 +1,10 @@
-﻿// direct-import.mjs —— 用户选中已有游戏目录后直接入库（单个/批量）
+// direct-import.mjs —— 用户选中已有游戏目录后直接入库（单个/批量）
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolve, relative, basename, join, isAbsolute, sep, win32 } from 'node:path';
 import { cpSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { scanSingleCandidate } from './scan.mjs';
 import { ReviewError, transaction } from './review-store.mjs';
+import { insertReleaseForExistingDirectory } from './release-placement.mjs';
 import { registerImportMetadata, validateSourcePostTitle } from './import-metadata-queue.mjs';
 import { createDuplicateIndex, duplicateReviewKey } from './duplicate-detect.mjs';
 import { extractProgramTitles } from './program-title.mjs';
@@ -57,6 +58,9 @@ function planDirectories(rootRow, rootPath, realRoot, paths, moveFiles, checkDup
 
       const item = scanSingleCandidate(realSource, { size: true });
       if (item.structure === 'collection') throw new Error('扫描仍判断为合集，请拆分或改用候选复核');
+      // A folder without a launch file is not importable: admitting it would create a
+      // release with no exe/launch entry (and MTool would later fail with a misleading
+      // "未登记可交给 MTool 的游戏 EXE"). Reject it before copying/DB writes.
       if (!Array.isArray(item.launchFiles) || !item.launchFiles.length || !item.exe) {
         throw new Error('扫描未识别启动文件。请确认游戏目录已完整复制/解压，再重新扫描导入；若仍无法识别，请使用候选复核或手动登记入口。');
       }
@@ -230,21 +234,16 @@ function admit(db, plan, { type, sourcePostTitle, deferMetadata, replace }) {
   try {
     const workId = replace?.workId ?? Number(db.prepare('INSERT INTO work(display_name,title_jp,content_type,note) VALUES (?,?,?,?)')
       .run(item.name, item.name, type, `直接导入：${relPath}`).lastInsertRowid);
-    const releaseId = Number(db.prepare(`INSERT INTO release(work_id,library_root_id,rel_path,category,engine,size_bytes,exe_rel,has_fullsave)
-        VALUES (?,?,?,?,?,?,?,?)`).run(workId, rootId, relPath, 'Translated', item.engine || 'unknown',
-      item.sizeBytes ?? null, exe || null, Number(Boolean(item.hasFullSave))).lastInsertRowid);
-    if (exe) db.prepare('INSERT INTO install(release_id,exe_rel) VALUES (?,?)').run(releaseId, exe);
-    const launches = Array.isArray(item.launchFiles) ? item.launchFiles : item.exe ? [{ rel: item.exe, kind: 'exe' }] : [];
-    launches.forEach((entry, index) => db.prepare('INSERT OR IGNORE INTO release_launch(release_id,rel_path,kind,sort,chosen) VALUES (?,?,?,?,?)')
-      .run(releaseId, releaseRelative(innerPrefix, entry.rel), entry.kind ?? 'exe', index, Number(entry.rel === item.exe)));
-    for (const entry of Array.isArray(item.translationResources) ? item.translationResources : []) {
-      db.prepare('INSERT OR IGNORE INTO translation(release_id,kind,rel_path) VALUES (?,?,?)')
-        .run(releaseId, entry.kind ?? 'content', releaseRelative(innerPrefix, entry.rel));
-    }
-    for (const entry of Array.isArray(item.saveLocations) ? item.saveLocations : []) {
-      db.prepare('INSERT OR IGNORE INTO save_location(release_id,kind,path,detected_by) VALUES (?,?,?,?)')
-        .run(releaseId, entry.kind ?? 'custom', entry.target === 'in_game' ? releaseRelative(innerPrefix, entry.path) : entry.path, 'engine_rule');
-    }
+    const { releaseId } = insertReleaseForExistingDirectory(db, {
+      workId, rootId, relPath, category: 'Translated', engine: item.engine || 'unknown',
+      sizeBytes: item.sizeBytes ?? null, exe: exe || null, hasFullSave: Boolean(item.hasFullSave),
+      launchFiles: (Array.isArray(item.launchFiles) ? item.launchFiles : []).map((entry) => ({
+        ...entry, chosen: entry.chosen === true || entry.rel === item.exe,
+      })),
+      translationResources: Array.isArray(item.translationResources) ? item.translationResources : [],
+      saveLocations: Array.isArray(item.saveLocations) ? item.saveLocations : [],
+      innerPrefix,
+    });
     registerImportMetadata(db, releaseId, workId, sourcePostTitle, deferMetadata ? { defer: true } : undefined);
     const trashed = replace ? trashReleaseRegistrationsInTransaction(db, [replace.releaseId]) : null;
     // Apply explicit copies only after all DB statements succeed. Copy failure then

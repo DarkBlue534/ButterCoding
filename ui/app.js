@@ -1,4 +1,4 @@
-﻿import { highlightParts, indexRelease, matchRelease, pinyinInitials, searchWords, workDisplayName } from './library-search.js';
+import { highlightParts, indexRelease, matchRelease, pinyinInitials, searchWords, workDisplayName } from './library-search.js';
 
 const byId = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat('zh-CN');
@@ -65,7 +65,7 @@ const COVER_MAX_BYTES = 5 * 1024 * 1024;
 const LOCALE_LABEL = new Map([
   ['none', '直接启动（不模拟区域）'], ['ja-JP', '日语区域（ja-JP）'], ['zh-CN', '简体中文区域（zh-CN）']
 ]);
-const OP_LABEL = new Map([['rename', '改名'], ['flatten', '扁平化']]);
+const OP_LABEL = new Map([['rename', '改名'], ['flatten', '扁平化'], ['transfer', '库间转移'], ['merge', '库合并']]);
 const RESTORE_REASON_LABEL = new Map([
   ['changed', '本地内容与仓库不同'], ['path-blocked', '目标路径被文件/链接挡住'],
   ['target-link', '目标是链接'], ['target-not-file', '目标不是普通文件']
@@ -101,6 +101,14 @@ const VIEW_TEXT = {
   manage: ['入库与整理', '管理', '维护标签集、多个库根与本地备份；只改数据库记录，不移动文件。'],
   trash: ['更多工具', '垃圾桶', '查看移入垃圾桶的版本：可还原，彻底删除不可恢复；所有操作都先预览再确认。'],
   migrate: ['更多工具', '迁移', '统一目录命名与扁平化迁移；计划与 dry-run 预览只读，确认后才移动真实目录。'],
+  migration: ['入库与整理', '数据迁移', '统一管理库分布、库间转移、目录整理、库信息、库合并、设备同步和操作历史。'],
+  'migration-coverage': ['入库与整理', '库分布', '查看每个作品分别位于哪些库根；只读，不移动文件。'],
+  'migration-transfer': ['入库与整理', '库间转移', '先复制并校验，再单独清理源目录；本阶段展示入口和说明。'],
+  'migration-organized': ['入库与整理', '目录整理', '保留原有目录改名和扁平化迁移；预览只读，确认后才移动真实目录。'],
+  'migration-catalog': ['入库与整理', '库信息', '把库信息保存到库根，换机或换盘后可恢复。'],
+  'migration-merge': ['入库与整理', '库合并', '先备份和预览，逐组确认后软合并，不直接硬删除作品。'],
+  'migration-sync': ['入库与整理', '设备同步', '通过同步夹交换库信息和冲突；不把正在使用的数据库放进同步夹。'],
+  'migration-history': ['入库与整理', '操作历史', '统一查看迁移、转移和合并记录，并按对应批次回滚。'],
   reports: ['更多工具', '验收报告', '只读查看验收报告、真实画面截图与归档对账结果；不写入任何文件。']
 };
 
@@ -130,7 +138,17 @@ const model = {
   trash: null, trashLoaded: false, trashLoading: false, trashError: null,
   renamePlan: null, renameLoaded: false, renameLoading: false, renameError: null,
   renameSelection: new Set(), renamePreview: null, renameResult: null,
+  migrationTab: 'overview', migrationSummary: null, migrationSummaryLoading: false, migrationSummaryError: null,
+  migrationCoverage: null, migrationCoverageLoading: false, migrationCoverageError: null,
+  transferSelection: new Set(), transferPreview: null, transferJob: null, transferCleanPreview: null,
+  pendingCoverageTargetId: null,
+  catalogRootId: null, catalogPreview: null, catalogLoading: false, catalogError: null,
+  catalogAutoTimer: null, catalogDetectedRootId: null,
+  mergePreview: null, mergeLoading: false, mergeError: null, mergeSourcePath: '', mergeMergeId: null, mergeSkipped: new Set(),
+  syncRootId: null, syncPreview: null, syncStatusData: null, syncConflicts: [], syncLoading: false, syncError: null,
+  syncTimer: null,
   migrations: null, migrationsLoaded: false, migrationsLoading: false, migrationsError: null,
+  operations: [],
   flattenPlan: null, flattenLoaded: false, flattenLoading: false, flattenError: null,
   flattenPreview: null, flattenResult: null,
   releaseExtrasId: null, savePlan: null, saveRestorePlan: null, releaseGroup: null,
@@ -1085,11 +1103,56 @@ function viewFromLocation() {
   const url = new URL(location.href);
   const hash = url.hash.replace(/^#\/?(?:view-)?/u, '');
   const route = hash === 'main' ? url.searchParams.get('view') : hash || url.searchParams.get('view');
-  return Object.hasOwn(VIEW_TEXT, route) ? route : 'home';
+  const alias = route === 'migrate' ? 'migration-organized' : route;
+  return Object.hasOwn(VIEW_TEXT, alias) ? alias : 'home';
+}
+
+const migrationTabOf = (view) => view === 'migration' ? 'overview'
+  : view?.startsWith('migration-') ? view.slice('migration-'.length) : null;
+
+// 把旧迁移页挂到「目录整理」，把旧迁移历史挂到「操作历史」；页面只保留
+// 一份 view-migrate DOM，避免复制现有改名/扁平化逻辑。
+function initMigrationPanels() {
+  const legacy = byId('view-migrate');
+  const organized = byId('view-migration-organized');
+  if (!legacy || !organized || legacy.dataset.migrationMoved === 'true') return;
+  organized.append(legacy);
+  const historyCard = legacy.querySelector('[aria-labelledby="migrate-history-title"]');
+  const historyPanel = byId('view-migration-history');
+  if (historyCard && historyPanel) {
+    historyPanel.append(historyCard);
+    const title = byId('migrate-history-title');
+    if (title) title.textContent = '操作历史';
+    const note = historyCard.querySelector('.card-head p');
+    if (note) note.textContent = '改名、扁平化与后续转移/合并记录统一在这里查看；回滚会移动真实目录，需要二次确认。';
+  }
+  legacy.hidden = true;
+  legacy.dataset.migrationMoved = 'true';
+}
+
+function showMigrationTab(tab) {
+  if (!byId('view-migration')) return;
+  initMigrationPanels();
+  const valid = ['overview', 'coverage', 'transfer', 'organized', 'catalog', 'merge', 'sync', 'history'];
+  const selected = valid.includes(tab) ? tab : 'overview';
+  model.migrationTab = selected;
+  for (const panel of document.querySelectorAll('[data-migration-panel]')) {
+    panel.hidden = panel.dataset.migrationPanel !== selected;
+  }
+  for (const button of document.querySelectorAll('[data-migration-tab]')) {
+    const active = button.dataset.migrationTab === selected;
+    button.setAttribute('aria-selected', active ? 'true' : 'false');
+    button.setAttribute('aria-current', active ? 'true' : 'false');
+  }
+  const legacy = byId('view-migrate');
+  if (legacy) legacy.hidden = selected !== 'organized';
 }
 
 function setView(view, focus = true, updateUrl = true) {
+  if (view === 'migrate') view = 'migration-organized';
   if (!Object.hasOwn(VIEW_TEXT, view)) return;
+  const migrationTab = migrationTabOf(view);
+  const baseView = migrationTab ? 'migration' : view;
   const previous = model.view;
   if (updateUrl && (previous !== view || viewFromLocation() !== view)) {
     const url = new URL(location.href);
@@ -1098,20 +1161,27 @@ function setView(view, focus = true, updateUrl = true) {
     history.pushState(null, '', url);
   }
   model.view = view;
-  byId('main').dataset.currentView = view;
+  byId('main').dataset.currentView = baseView;
   const [eyebrow, heading, description] = VIEW_TEXT[view];
   byId('page-eyebrow').textContent = eyebrow;
   byId('page-heading').textContent = heading;
   byId('command-view').textContent = heading;
   const toolbox = byId('nav-toolbox');
-  if (toolbox.querySelector(`[data-view="${view}"]`)) toolbox.open = true;
+  if (toolbox.querySelector(`[data-view="${baseView}"]`)) toolbox.open = true;
   else if (matchMedia('(max-width: 740px)').matches) toolbox.open = false;
   byId('page-description').textContent = description;
   document.querySelectorAll('[data-view]').forEach((button) => {
-    if (button.dataset.view === view) button.setAttribute('aria-current', 'page');
+    if (button.dataset.view === baseView) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  Object.keys(VIEW_TEXT).forEach((key) => { byId(`view-${key}`).hidden = key !== view; });
+  for (const key of Object.keys(VIEW_TEXT)) {
+    if (key === 'migrate' || key === 'migration' || key.startsWith('migration-')) continue;
+    const section = byId(`view-${key}`);
+    if (section) section.hidden = key !== view;
+  }
+  const migrationSection = byId('view-migration');
+  if (migrationSection) migrationSection.hidden = !migrationTab;
+  if (migrationTab) showMigrationTab(migrationTab);
   if (previous !== view && view === 'home' && model.state) renderHome();
   if (previous !== view && view === 'random' && model.state) renderRandom();
   if (previous !== view && view === 'library' && model.state) renderLibrary();
@@ -1122,8 +1192,31 @@ function setView(view, focus = true, updateUrl = true) {
   if (view === 'center') void loadCenter();
   if (view === 'import') renderImportForm();
   if (view === 'trash' && !model.trashLoaded && !model.trashLoading) loadTrash();
-  if (view === 'migrate') {
+  if (view === 'migration' || view === 'migration-overview') {
+    if (!model.migrationSummary && !model.migrationSummaryLoading) loadMigrationSummary();
+  }
+  if (view === 'migration-coverage') {
+    if (!model.migrationCoverage && !model.migrationCoverageLoading) loadMigrationCoverage();
+  }
+  if (view === 'migration-catalog') {
+    populateCatalogRoots();
+    void checkCatalog().then(() => scheduleCatalogAutoSave());
+  } else if (model.catalogAutoTimer) {
+    clearTimeout(model.catalogAutoTimer);
+    model.catalogAutoTimer = null;
+  }
+  if (view === 'migration-sync') {
+    populateSyncRoots();
+    void loadSyncStatus().then(() => scheduleSyncAuto());
+  } else if (model.syncTimer) {
+    clearTimeout(model.syncTimer);
+    model.syncTimer = null;
+  }
+  if (view === 'migration-organized') {
     if (!model.renameLoaded && !model.renameLoading) loadRenamePlan();
+    if (!model.migrationsLoaded && !model.migrationsLoading) loadMigrations();
+  }
+  if (view === 'migration-history') {
     if (!model.migrationsLoaded && !model.migrationsLoading) loadMigrations();
   }
   if (view === 'reports') {
@@ -2526,7 +2619,72 @@ function openLaunchMethod(item, { edit = false, error = '' } = {}) {
   const preference = item.launchPreference;
   const selectedMethod = preference?.method === 'mtool' && preference.via !== 'runtime' ? '' : preference?.method ?? '';
   launchMethodFeedback('launch-method-current', `当前设置：${launchMethodDescription(preference)}`);
+  const entryState = byId('launch-method-entry-state');
+  const entryScan = byId('launch-method-entry-scan');
+  const entryPanel = byId('launch-method-entry-panel');
+  const entrySelect = byId('launch-method-entry-select');
+  const entrySave = byId('launch-method-entry-save');
+  const entryFeedback = byId('launch-method-entry-feedback');
+  entryState.textContent = current.exeRel ? `当前启动入口：${current.exeRel}` : '当前未登记启动入口；MTool/手动启动前需要先扫描并登记。';
+  entryScan.textContent = current.exeRel ? '重新扫描启动入口' : '扫描/登记启动入口';
+  entryScan.disabled = !canWrite();
+  entryPanel.hidden = true;
+  entryFeedback.hidden = true;
+  entryFeedback.textContent = '';
+  entryScan.onclick = async () => {
+    if (!canWrite()) return;
+    entryScan.disabled = true;
+    entryFeedback.hidden = false;
+    entryFeedback.textContent = '正在扫描版本目录…';
+    try {
+      const data = await request(`/api/launch-check?releaseId=${encodeURIComponent(item.id)}`);
+      const found = asList(data.items).find((entry) => entry.releaseId === item.id);
+      if (!found || found.error) throw new Error(found?.error || '没有找到该版本的扫描结果');
+      const candidates = asList(found.candidates);
+      if (!candidates.length) {
+        entryPanel.hidden = true;
+        entryFeedback.textContent = '目录中仍未识别到可启动文件。请确认游戏目录完整后重试。';
+        return;
+      }
+      selectValues(entrySelect, candidates.map((entry) => [entry.rel,
+        `${entry.rel} · ${entry.kind}${entry.suspicious ? '（可疑）' : ''}`]),
+        (current.exeRel && candidates.some((entry) => entry.rel === current.exeRel) ? current.exeRel : candidates[0].rel), '');
+      entryPanel.hidden = false;
+      entryFeedback.textContent = `扫描到 ${count(candidates.length)} 个启动文件；请选择实际游戏入口（不要选卸载/更新脚本）。`;
+    } catch (error) {
+      entryPanel.hidden = true;
+      entryFeedback.textContent = error.message;
+    } finally {
+      entryScan.disabled = !canWrite();
+    }
+  };
+  entrySave.onclick = async () => {
+    if (!canWrite() || !entrySelect.value) return;
+    entrySave.disabled = true;
+    entryFeedback.hidden = false;
+    entryFeedback.textContent = '正在登记启动入口…';
+    try {
+      const result = await request('/api/release-launch/rescan', { releaseId: item.id, relPath: entrySelect.value });
+      const latest = model.state.releases.find((entry) => entry.id === item.id) ?? item;
+      for (const target of [current, latest, item]) {
+        if (!target) continue;
+        target.exeRel = result.exeRel;
+        if (result.engine) target.engine = result.engine;
+      }
+      entryState.textContent = `当前启动入口：${result.exeRel}`;
+      entryScan.textContent = '重新扫描启动入口';
+      entryFeedback.textContent = `已登记启动入口：${result.exeRel}。现在可以选择 MTool 或手动启动。`;
+      if (byId('release-dialog').open && currentReleaseItem()?.id === item.id) {
+        renderReleaseDetails({ keepMetadata: true });
+      }
+    } catch (error) {
+      entryFeedback.textContent = error.message;
+    } finally {
+      entrySave.disabled = false;
+    }
+  };
   const help = byId('launch-method-help');
+  launchMethodFeedback('launch-method-error', error);
   help.textContent = '此处只保存设置。保存后请另点「启动」。切换到手动方式会打开 Windows 文件选择窗口，显示所有文件（*.*）；请只选择信任的文件。';
   if (canProbeMtoolLaunch()) {
     const evidence = el('span');
@@ -2805,8 +2963,7 @@ function releaseMetadataPostImageUrl() {
   return null;
 }
 
-// A supported resource-post URL anywhere in the pasted text wins over the other lines,
-// so pasting "URL + 标题" still reads the post instead of silently searching by title.
+// Resource-post support is disabled in the public build.
 function resourcePostUrlIn() {
   return null;
 }
@@ -3395,23 +3552,9 @@ function renderMetadataSearchPanel(holder, item, { standalone = false } = {}) { 
     try {
       // Keep the post URL alone so the server reads it even if other lines were pasted too.
       const sentQuery = mode === 'manual' ? (resourcePostUrlIn(text) ?? text) : text;
-      let data;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          data = await request('/api/metadata/search', modern
-            ? { mode, releaseId: item.id, ...(mode === 'manual' ? { query: sentQuery } : {}), ...(importReview && { importReview: true }) }
-            : { query: sentQuery, releaseId: item.id });
-          break;
-        } catch (error) {
-          if (!active()) return;
-          if (error?.status === 429 && attempt < 20) {
-            status.textContent = '自动检索进行中，正在等待空闲后重试…';
-            await new Promise((done) => setTimeout(done, 1500));
-            continue;
-          }
-          throw error;
-        }
-      }
+      const data = await request('/api/metadata/search', modern
+        ? { mode, releaseId: item.id, ...(mode === 'manual' ? { query: sentQuery } : {}), ...(importReview && { importReview: true }) }
+        : { query: sentQuery, releaseId: item.id });
       if (!active()) return;
       const importStatus = mode === 'auto' ? (data.errorCode === 'IMPORT_METADATA_STALE' ? 'stale' : data.importStatus) : undefined;
       if (importReview && mode === 'auto' && ['queued', 'searching'].includes(importStatus)) {
@@ -3740,10 +3883,9 @@ function renderSavedataPanel(holder, item, { standalone = false } = {}) {
   stagedHolder.hidden = true;
   const search = makeButton('手动联网搜索', 'button primary compact', () => { void runSearch(); });
   search.id = `${idPrefix}-search`;
-  const autoFill = makeButton('用当前资料搜索', 'button secondary compact', () => {
+  const autoFill = makeButton('使用当前资料', 'button secondary compact', () => {
     query.value = savedataQueryTerms(item)[0] ?? '';
     query.focus();
-    void runSearch();
   });
   autoFill.id = `${idPrefix}-autofill`;
   const runSearch = async () => {
@@ -3755,13 +3897,10 @@ function renderSavedataPanel(holder, item, { standalone = false } = {}) {
     if (!savedataPanelActive(holder, query)) return;
     search.disabled = true;
     autoFill.disabled = true;
-    setStatus('working', '正在检索四个存档站（首次可能较慢）…');
+    setStatus('working', '正在检索四个存档站…');
     results.replaceChildren();
     stagedHolder.hidden = true;
     let completed = false;
-    const slowTimer = setTimeout(() => {
-      if (savedataPanelActive(holder, query)) setStatus('working', '仍在检索，部分存档站较慢，请稍候…');
-    }, 20000);
     try {
       const rj = text.match(/RJ\d{6,8}/iu)?.[0]?.toUpperCase() ?? (String(item?.rj ?? '').match(/^RJ\d{6,8}$/iu)?.[0] ?? '');
       const data = await request('/api/savedata/search', { workId, releaseId, query: text, ...(rj ? { rj } : {}) });
@@ -3786,7 +3925,6 @@ function renderSavedataPanel(holder, item, { standalone = false } = {}) {
       if (!savedataPanelActive(holder, query)) return;
       setStatus('error', `搜索失败：${error.message}`);
     } finally {
-      clearTimeout(slowTimer);
       search.disabled = false;
       autoFill.disabled = false;
       if (!completed && !savedataPanelActive(holder, query)) query.readOnly = false;
@@ -4814,6 +4952,15 @@ function renderLibraryFilters() {
   const roots = asList(model.state.libraryRoots);
   selectValues(rootFilter, [['', '全部库根'], ...roots.map((root) => [String(root.id),
     `${display(root.label, root.path)}${root.isDefault ? '（默认）' : ''}${root.online ? '' : '（离线）'}`])], rootFilter.value, '');
+  const compareA = byId('library-compare-a');
+  const compareB = byId('library-compare-b');
+  if (compareA && compareB) {
+    const rootOptions = roots.map((root) => [String(root.id),
+      `${display(root.label, root.path)}${root.online ? '' : '（离线）'}`]);
+    selectValues(compareA, [['', '自动选择'], ...rootOptions], compareA.value, roots[0] ? String(roots[0].id) : '');
+    const autoB = roots.find((root) => String(root.id) !== compareA.value);
+    selectValues(compareB, [['', '自动选择'], ...rootOptions], compareB.value, autoB ? String(autoB.id) : '');
+  }
   const tags = asList(model.state.tags);
   const tagFilter = byId('library-tag');
   selectValues(tagFilter, [['', '全部标签'], ...tags.map((tag) => [tag.label, `${tag.label}（${count(tag.count)}）`])],
@@ -5745,26 +5892,10 @@ function centerQueueId(row) {
   return null;
 }
 
-function centerReviewable(row) {
-  return Boolean(row.reviewReleaseId)
-    && (row.status === '待核对' || (row.status === '需人工' && Number(row.candidateCount) > 0));
-}
-
-function centerSelectedRows() {
-  const current = new Map(asList(model.centerData?.items).map((row) => [row.workId, row]));
-  return [...model.centerSelected.keys()]
-    .map((workId) => current.get(workId) ?? model.centerSelected.get(workId))
-    .filter(Boolean);
-}
-
-function centerRefreshable(row) {
-  return row.status === '需人工' && Number(row.candidateCount) > 0 && Boolean(row.reviewReleaseId);
-}
-
 function syncCenterBatch() {
   const bar = byId('center-batch');
   if (!bar) return;
-  const rows = centerSelectedRows();
+  const rows = [...model.centerSelected.values()];
   const closed = ['hidden', 'postponed'].includes(model.centerScope);
   const selectableTotal = asList(model.centerData?.items).length;
   byId('center-select-count').textContent = `已选 ${count(rows.length)} 条 / 当前列表 ${count(selectableTotal)} 条`;
@@ -5774,11 +5905,11 @@ function syncCenterBatch() {
   bar.hidden = rows.length === 0;
   byId('center-batch-count').textContent = rows.length ? `已选 ${count(rows.length)} 个作品` : '';
   byId('center-batch-lookup').hidden = closed;
-  byId('center-batch-lookup').disabled = closed || !rows.some((row) => centerQueueId(row) || centerRefreshable(row));
+  byId('center-batch-lookup').disabled = closed || !rows.some((row) => centerQueueId(row));
   byId('center-batch-apply').hidden = closed;
   byId('center-batch-apply').disabled = closed || !rows.some((row) => row.status === '待核对' && row.reviewReleaseId);
   byId('center-batch-review').hidden = closed;
-  byId('center-batch-review').disabled = closed || !rows.some((row) => centerReviewable(row));
+  byId('center-batch-review').disabled = closed || !rows.some((row) => row.status === '待核对' && row.reviewReleaseId);
   const maker = byId('center-batch-maker');
   maker.hidden = model.centerScope !== 'enrich';
   maker.disabled = !rows.some((row) => row.latestReleaseId);
@@ -5807,7 +5938,7 @@ function setCenterPageSelection(mode) {
 }
 
 async function batchCenterStateAction(action) {
-  const rows = centerSelectedRows();
+  const rows = [...model.centerSelected.values()];
   if (!rows.length) return;
   const workIds = rows.map((row) => row.workId);
   const run = async () => {
@@ -5838,12 +5969,11 @@ async function batchCenterStateAction(action) {
 }
 
 async function batchLookupSelected() {
-  const rows = centerSelectedRows();
+  const rows = [...model.centerSelected.values()];
   const queueIds = [...new Set(rows.filter((row) => row.status === '未查找' && row.latestReleaseId).map((row) => row.latestReleaseId))];
   const retryRows = rows.filter((row) => row.status === '需人工' && row.canRetry && row.reviewReleaseId);
   const retryIds = [...new Set(retryRows.map((row) => row.reviewReleaseId))];
-  const refreshIds = [...new Set(rows.filter((row) => centerRefreshable(row)).map((row) => row.reviewReleaseId))];
-  if (!queueIds.length && !retryIds.length && !refreshIds.length) { showNotice('error', '所选作品当前没有可批量查找的版本。'); return; }
+  if (!queueIds.length && !retryIds.length) { showNotice('error', '所选作品当前没有可批量查找的版本。'); return; }
   setBusy(true);
   try {
     if (queueIds.length) {
@@ -5860,15 +5990,12 @@ async function batchLookupSelected() {
         await request('/api/metadata/import-batch', { releaseIds: ids, action: 'retry', retryTokens: tokens, confirm: true });
       }
     }
-    if (refreshIds.length) {
-      await request('/api/metadata/import-batch', { releaseIds: refreshIds, action: 'refresh', confirm: true });
-    }
     model.centerSelected.clear();
     model.centerData = null;
     model.centerPage = 0;
     model.centerOffset = 0;
     await loadCenter();
-    showNotice('success', `已发起 ${count(new Set([...queueIds, ...retryIds, ...refreshIds]).size)} 个版本的资料查找。`);
+    showNotice('success', `已发起 ${count(new Set([...queueIds, ...retryIds]).size)} 个版本的资料查找。`);
   } catch (error) {
     showNotice('error', error.message);
   } finally { setBusy(false); }
@@ -5917,7 +6044,7 @@ function showBatchApplyOutcome({ applied, failedItems }) {
 }
 
 async function batchApplyHighConfidence() {
-  const rows = centerSelectedRows().filter((row) => row.status === '待核对' && row.reviewReleaseId);
+  const rows = [...model.centerSelected.values()].filter((row) => row.status === '待核对' && row.reviewReleaseId);
   if (!rows.length) { showNotice('error', '所选作品没有可批量应用的待核对候选。'); return; }
   setBusy(true);
   const items = [];
@@ -5992,18 +6119,8 @@ function renderCenterReview() {
   for (const item of items) {
     const card = el('article', 'center-review-card');
     card.append(el('strong', '', item.row.name || `作品 #${item.row.workId}`));
-    if (!item.candidates.length) {
+    if (!item.selection || !item.candidates.length) {
       card.append(el('p', 'center-review-empty', '没有可用的缓存候选；请先点击「核对候选」在该版本详情中处理。'));
-      list.append(card);
-      continue;
-    }
-    if (!item.selection) {
-      card.append(el('p', 'center-review-empty',
-        `有 ${count(item.candidates.length)} 条候选，但没有可安全批量应用的字段；请打开版本详情逐项人工核对。`));
-      card.append(makeButton('打开版本详情', 'button secondary compact', () => {
-        byId('center-review-dialog').close();
-        openCenterWork(item.row);
-      }));
       list.append(card);
       continue;
     }
@@ -6066,8 +6183,8 @@ function syncCenterReview() {
 }
 
 async function openCenterReview() {
-  const rows = centerSelectedRows().filter((row) => centerReviewable(row));
-  if (!rows.length) { showNotice('error', '所选作品没有可批量核对的候选版本。'); return; }
+  const rows = [...model.centerSelected.values()].filter((row) => row.status === '待核对' && row.reviewReleaseId);
+  if (!rows.length) { showNotice('error', '所选作品没有可批量核对的待核对版本。'); return; }
   model.centerReviewDone = false;
   model.centerReviewRetry = false;
   const feedback = byId('center-review-feedback');
@@ -7738,6 +7855,18 @@ function renderLibraryDetails(groups, options) {
     addDetail(facts, label, value);
   }
   right.append(facts);
+  const versionLocations = el('div', 'details-version-locations');
+  versionLocations.append(el('h3', '', '版本位置'));
+  const rootMap = new Map(asList(model.state.libraryRoots).map((root) => [root.id, root]));
+  for (const version of asList(groups.get(current.workId))) {
+    const root = rootMap.get(version.libraryRootId) ?? null;
+    const row = el('div', 'coverage-location');
+    row.append(el('span', 'badge', display(root?.label, display(version.libraryRootLabel, display(version.root, '未记录')))));
+    row.append(el('span', `badge ${root?.online === false ? 'role-offline' : 'accepted'}`, root?.online === false ? '离线' : '在线'));
+    row.append(el('bdi', 'path', display(version.relPath, '未记录目录')));
+    versionLocations.append(row);
+  }
+  right.append(versionLocations);
   const tags = asList(current.tags);
   if (tags.length) {
     const tagBox = el('div', 'details-tags');
@@ -7893,6 +8022,26 @@ function renderLibrary({ keepCoverPosition = false, preserveKeyboard = false } =
   const releaseStatus = byId('library-release-status').value;
   const contentTypeFilter = byId('library-content-type')?.value ?? '';
   const rootFilter = byId('library-root').value;
+  const presenceFilter = byId('library-presence')?.value ?? '';
+  const rootsById = new Map(asList(model.state.libraryRoots).map((root) => [root.id, root]));
+  const orderedRoots = asList(model.state.libraryRoots);
+  const compareAId = Number(byId('library-compare-a')?.value) || orderedRoots[0]?.id || null;
+  const compareBId = Number(byId('library-compare-b')?.value)
+    || orderedRoots.find((root) => root.id !== compareAId)?.id || null;
+  const workRootIds = new Map();
+  for (const item of allItems) {
+    if (!workRootIds.has(item.workId)) workRootIds.set(item.workId, new Set());
+    if (item.libraryRootId != null) workRootIds.get(item.workId).add(item.libraryRootId);
+  }
+  const workPresence = (workId) => {
+    const set = workRootIds.get(workId) ?? new Set();
+    const inA = compareAId != null && set.has(compareAId);
+    const inB = compareBId != null && set.has(compareBId);
+    if (inA && inB) return 'both';
+    if (inA) return 'sourceOnly';
+    if (inB) return 'targetOnly';
+    return 'other';
+  };
   const tagFilter = byId('library-tag').value;
   const engineFilter = byId('library-engine').value;
   const circleFilter = byId('library-circle').value;
@@ -7902,7 +8051,7 @@ function renderLibrary({ keepCoverPosition = false, preserveKeyboard = false } =
   const words = searchWords(byId('global-query').value);
   const pinyin = byId('library-pinyin').checked;
   const romaji = byId('library-romaji').checked;
-  const activeFilters = [coverOnly, category, status, releaseStatus, contentTypeFilter, rootFilter, tagFilter, engineFilter, circleFilter, yearFilter, !pinyin, romaji].filter(Boolean).length;
+  const activeFilters = [coverOnly, category, status, releaseStatus, contentTypeFilter, rootFilter, presenceFilter, tagFilter, engineFilter, circleFilter, yearFilter, !pinyin, romaji].filter(Boolean).length;
   const filterCount = byId('library-filter-count');
   filterCount.hidden = !activeFilters;
   filterCount.textContent = `${activeFilters} 项启用`;
@@ -7926,6 +8075,7 @@ function renderLibrary({ keepCoverPosition = false, preserveKeyboard = false } =
     if (releaseStatus && (item.status ?? 'unplayed') !== releaseStatus) return false;
     if (contentTypeFilter && (item.contentType ?? '') !== contentTypeFilter) return false;
     if (rootFilter && String(item.libraryRootId ?? '') !== rootFilter) return false;
+    if (presenceFilter && workPresence(item.workId) !== presenceFilter) return false;
     if (tagFilter && !asList(item.tags).includes(tagFilter)) return false;
     if (engineFilter && (item.engine ?? 'unknown') !== engineFilter) return false;
     if (circleFilter && (item.circle ?? '') !== circleFilter) return false;
@@ -8015,6 +8165,11 @@ function renderLibrary({ keepCoverPosition = false, preserveKeyboard = false } =
     if (item.root) body.append(el('small', '', item.root));
     cell.append(coverThumb(item.workId), body);
     work.append(cell);
+    const library = el('td', 'library-root-cell');
+    const root = rootsById.get(item.libraryRootId) ?? null;
+    library.append(el('span', 'badge', display(root?.label, display(item.libraryRootLabel, display(item.root, '未记录')))));
+    if (root && !root.online) library.append(el('small', 'meta', '离线'));
+    if (workPresence(item.workId) === 'both') library.append(el('small', 'type-badge', '两边'));
     const cat = el('td', '', categoryName(item.category));
     cat.append(el('small', '', engineName(item.engine)));
     if (item.contentType) cat.append(el('small', 'type-badge', item.contentType));
@@ -8037,7 +8192,7 @@ function renderLibrary({ keepCoverPosition = false, preserveKeyboard = false } =
     // Keep the rename control between 「详情」 and 「启动」.
     appendWorkNameTextButtonAt(actionRow, item, 1);
     actions.append(actionRow);
-    tr.append(checkCell, work, cat, el('td', '', display(item.rj, '—')), translation, grouping, actions);
+    tr.append(checkCell, work, library, cat, el('td', '', display(item.rj, '—')), translation, grouping, actions);
     return tr;
   });
   byId('library-rows').replaceChildren(...rows);
@@ -8591,6 +8746,14 @@ function renderRoots() {
     edit.disabled = !canWrite();
     edit.setAttribute('aria-label', `改库根名称 ${root.label}`);
     group.append(edit);
+    const fill = makeButton('补到这块盘…', 'button secondary compact manage-action', () => {
+      if (!canWrite()) return;
+      model.pendingCoverageTargetId = root.id;
+      setView('migration-coverage');
+    });
+    fill.disabled = !canWrite();
+    group.append(fill);
+
     const toggle = makeButton(root.scanEnabled ? '停用扫描' : '启用扫描', 'button secondary compact manage-action',
       () => toggleRootScan(root));
     toggle.disabled = !canWrite();
@@ -9541,17 +9704,730 @@ function renderFlatten() {
 }
 
 // ---------- 迁移视图：历史 ----------
+async function loadMigrationSummary() {
+  if (model.migrationSummaryLoading) return;
+  model.migrationSummaryLoading = true;
+  model.migrationSummaryError = null;
+  const status = byId('migration-summary-status');
+  if (status) { status.textContent = '正在读取库信息…'; status.dataset.status = 'loading'; }
+  try {
+    const data = await request('/api/migration/summary');
+    if (!data || typeof data !== 'object') throw new RequestError('迁移概览返回的数据结构不完整。', 0);
+    model.migrationSummary = data;
+    const roots = Number(data.roots);
+    const single = Number(data.singleRootWorks);
+    const duplicates = data.duplicates;
+    const last = data.lastOperation;
+    if (byId('migration-stat-roots')) byId('migration-stat-roots').textContent = Number.isFinite(roots) ? count(roots) : '—';
+    if (byId('migration-stat-single-root')) byId('migration-stat-single-root').textContent = Number.isFinite(single) ? count(single) : '—';
+    if (byId('migration-stat-duplicates')) byId('migration-stat-duplicates').textContent = Number.isFinite(Number(duplicates)) ? count(Number(duplicates)) : '—';
+    if (byId('migration-stat-sync')) byId('migration-stat-sync').textContent = display(data.syncStatus?.label, '尚未同步');
+    if (byId('migration-stat-catalog')) byId('migration-stat-catalog').textContent = display(data.lastCatalogSavedAt, '尚未保存');
+    if (byId('migration-stat-last')) byId('migration-stat-last').textContent = last
+      ? `${display(last.label, last.op)} · ${display(last.createdAt, '时间未知')}` : '还没有记录';
+    if (status) { status.textContent = '概览为只读统计；不会移动或删除游戏文件。'; status.dataset.status = 'ok'; }
+  } catch (error) {
+    model.migrationSummaryError = error.message;
+    if (status) { status.textContent = error.message; status.dataset.status = 'error'; }
+  } finally {
+    model.migrationSummaryLoading = false;
+  }
+}
+
+const COVERAGE_LABEL = new Map([
+  ['both', '两边都有'], ['sourceOnly', '仅 A 库有'], ['targetOnly', '仅 B 库有'], ['other', '其他库根'], ['none', '无库根'],
+]);
+
+function coverageRootLabel(root) {
+  return root ? `${display(root.rootLabel, root.rootPath)}${root.online ? '' : '（离线）'}` : '—';
+}
+
+function renderMigrationCoverage() {
+  const data = model.migrationCoverage;
+  const loading = byId('migration-coverage-loading');
+  const error = byId('migration-coverage-error');
+  const wrap = byId('migration-coverage-table-wrap');
+  const empty = byId('migration-coverage-empty');
+  if (!loading) return;
+  loading.hidden = !(model.migrationCoverageLoading && !data);
+  error.hidden = !model.migrationCoverageError;
+  if (model.migrationCoverageError) byId('migration-coverage-error-message').textContent = model.migrationCoverageError;
+  if (!data) {
+    wrap.hidden = true; empty.hidden = true;
+    return;
+  }
+  const items = asList(data.items);
+  wrap.hidden = items.length === 0;
+  empty.hidden = items.length > 0 || Boolean(model.migrationCoverageLoading);
+  const source = data.roots.find((root) => root.id === data.sourceRootId) ?? null;
+  const target = data.roots.find((root) => root.id === data.targetRootId) ?? null;
+  const summary = data.summary ?? {};
+  byId('migration-coverage-summary').textContent =
+    `A：${display(source?.label, display(source?.path, '未选择'))}；B：${display(target?.label, display(target?.path, '未选择'))}；` +
+    `作品 ${count(Number(summary.works) || 0)}，两边 ${count(Number(summary.both) || 0)}，` +
+    `仅 A ${count(Number(summary.sourceOnly) || 0)}，仅 B ${count(Number(summary.targetOnly) || 0)}。`;
+  const rows = items.map((item) => {
+    const tr = el('tr');
+    const checkCell = el('td', 'check-column');
+    for (const location of asList(item.releaseLocations)) {
+      const check = el('input');
+      check.type = 'checkbox';
+      check.dataset.releaseId = String(location.releaseId);
+      check.checked = model.transferSelection.has(Number(location.releaseId));
+      check.setAttribute('aria-label', `选择版本 ${location.relPath}`);
+      check.addEventListener('change', () => {
+        if (check.checked) model.transferSelection.add(Number(location.releaseId));
+        else model.transferSelection.delete(Number(location.releaseId));
+        updateTransferControls();
+      });
+      checkCell.append(check);
+    }
+    const work = el('td');
+    work.append(el('strong', '', display(item.displayName, display(item.titleJp, `作品 #${item.workId}`))));
+    if (item.rj) work.append(el('small', '', item.rj));
+    const sourceCount = el('td', '', count(item.sourceReleases));
+    const targetCount = el('td', '', count(item.targetReleases));
+    const presence = el('td');
+    presence.append(el('span', `badge ${item.presence === 'both' ? 'accepted' : item.presence === 'other' ? '' : 'role-offline'}`,
+      COVERAGE_LABEL.get(item.presence) ?? '—'));
+    const locations = el('td');
+    for (const location of asList(item.releaseLocations)) {
+      locations.append(el('div', 'coverage-location',
+        el('span', 'badge', coverageRootLabel({ rootLabel: location.rootLabel, rootPath: location.rootPath, online: location.online })),
+        el('bdi', 'path', location.relPath || `版本 #${location.releaseId}`)));
+    }
+    tr.append(checkCell, work, sourceCount, targetCount, presence, locations);
+    return tr;
+  });
+  byId('migration-coverage-rows').replaceChildren(...rows);
+  updateTransferControls();
+}
+
+async function loadMigrationCoverage({ sourceRootId = null, targetRootId = null } = {}) {
+  if (model.migrationCoverageLoading) return;
+  if (targetRootId == null && model.pendingCoverageTargetId != null) {
+    targetRootId = model.pendingCoverageTargetId;
+    model.pendingCoverageTargetId = null;
+  }
+  model.migrationCoverageLoading = true;
+  model.migrationCoverageError = null;
+  renderMigrationCoverage();
+  try {
+    const params = new URLSearchParams();
+    if (sourceRootId != null) params.set('sourceRootId', String(sourceRootId));
+    if (targetRootId != null) params.set('targetRootId', String(targetRootId));
+    const data = await request(`/api/migration/coverage${params.size ? `?${params}` : ''}`);
+    if (!data || !Array.isArray(data.roots) || !Array.isArray(data.items)) {
+      throw new RequestError('库分布返回的数据结构不完整。', 0);
+    }
+    model.migrationCoverage = data;
+    const roots = data.roots.map((root) => [String(root.id),
+      `${display(root.label, root.path)}${root.online ? '' : '（离线）'}`]);
+    const source = byId('migration-source-root');
+    const target = byId('migration-target-root');
+    selectValues(source, [['', '自动选择'], ...roots], String(data.sourceRootId ?? ''), '');
+    selectValues(target, [['', '自动选择'], ...roots], String(data.targetRootId ?? ''), '');
+  } catch (error) {
+    model.migrationCoverage = null;
+    model.migrationCoverageError = error.message;
+  } finally {
+    model.migrationCoverageLoading = false;
+    renderMigrationCoverage();
+  }
+}
+
+function catalogRoots() {
+  return asList(model.state?.libraryRoots).filter((root) => root.online);
+}
+
+function populateCatalogRoots(preferred = null) {
+  const select = byId('catalog-root');
+  if (!select) return null;
+  const roots = catalogRoots();
+  const current = preferred ?? model.catalogRootId ?? Number(select.value) ?? roots[0]?.id ?? null;
+  selectValues(select, roots.map((root) => [String(root.id), `${display(root.label, root.path)} · ${root.path}`]),
+    current ? String(current) : '', roots[0] ? String(roots[0].id) : '');
+  model.catalogRootId = Number(select.value) || null;
+  return model.catalogRootId;
+}
+
+function renderCatalogPreview() {
+  const preview = model.catalogPreview;
+  const panel = byId('catalog-preview');
+  if (!panel) return;
+  panel.hidden = !preview;
+  if (!preview) return;
+  byId('catalog-preview-summary').textContent = preview.found === false
+    ? '该库根还没有库信息文件。点击「保存库信息」生成。'
+    : `发现库信息：${count(Number(preview.remoteWorks) || 0)} 个作品 / ${count(Number(preview.remoteReleases) || 0)} 个版本；生成于 ${display(preview.generatedAt, '未知时间')}。`;
+  const works = asList(preview.works);
+  byId('catalog-preview-table-wrap').hidden = works.length === 0;
+  byId('catalog-preview-rows').replaceChildren(...works.map((entry) => {
+    const tr = el('tr');
+    const work = el('td');
+    if (entry.action === 'create') {
+      work.append(el('strong', '', display(entry.remote?.display_name, display(entry.remote?.title_jp, '新作品'))));
+    } else {
+      work.append(el('strong', '', `作品 #${entry.workId}`));
+    }
+    const method = el('td', '', entry.method === 'portableId' ? '可移植编号'
+      : entry.method === 'relPath' ? '同相对路径' : entry.method === 'rj' ? '同 RJ' : entry.method === 'title' ? '同标题' : '新建');
+    const fields = el('td', '', entry.action === 'create' ? '新建作品'
+      : (entry.fills && Object.keys(entry.fills).length ? `补 ${Object.keys(entry.fills).length} 个空字段` : '无空字段'));
+    const releases = el('td');
+    for (const release of asList(entry.releases)) {
+      releases.append(el('div', '', release.action === 'create' ? `新增 ${release.remote?.rel_path}` : `已有 ${release.remote?.rel_path}`));
+    }
+    tr.append(work, method, fields, releases);
+    return tr;
+  }));
+  const conflicts = asList(preview.conflicts);
+  byId('catalog-conflicts-wrap').hidden = conflicts.length === 0;
+  byId('catalog-conflict-list').replaceChildren(...conflicts.map((entry) => el('li', '',
+    `作品 #${entry.workId} · ${entry.field}：本地「${display(entry.localValue, '空')}」不覆盖，远端「${display(entry.remoteValue, '空')}」`)));
+  byId('catalog-restore').disabled = !canWrite() || preview.found === false || (!works.length && !conflicts.length);
+}
+
+async function checkCatalog(rootId = null) {
+  const selected = rootId ?? populateCatalogRoots();
+  if (!selected) { byId('catalog-status').textContent = '没有在线库根。'; return; }
+  model.catalogRootId = selected;
+  model.catalogLoading = true;
+  model.catalogError = null;
+  byId('catalog-loading').hidden = false;
+  byId('catalog-error').hidden = true;
+  byId('catalog-preview').hidden = true;
+  byId('catalog-status').textContent = '正在读取库信息…';
+  try {
+    model.catalogPreview = await request(`/api/catalog/preview?rootId=${encodeURIComponent(selected)}`);
+    renderCatalogPreview();
+    byId('catalog-status').textContent = model.catalogPreview.found === false ? '没有找到库信息文件。' : '已读取；恢复只补空字段，不覆盖本地非空值。';
+  } catch (error) {
+    model.catalogPreview = null;
+    model.catalogError = error.message;
+    byId('catalog-error').hidden = false;
+    byId('catalog-error-message').textContent = error.message;
+    byId('catalog-status').textContent = error.message;
+  } finally {
+    model.catalogLoading = false;
+    byId('catalog-loading').hidden = true;
+  }
+}
+
+async function saveCatalogAction() {
+  const rootId = populateCatalogRoots();
+  if (!rootId || !canWrite()) return;
+  byId('catalog-save').disabled = true;
+  byId('catalog-status').textContent = '正在保存库信息…';
+  try {
+    const result = await request('/api/catalog/save', { rootId });
+    byId('catalog-status').textContent = result.saved
+      ? `已保存 ${count(result.works)} 个作品 / ${count(result.releases)} 个版本。`
+      : result.reason === 'offline' ? '库根离线，未保存；重新插回后再试。' : '内容没有变化，已跳过。';
+    await checkCatalog(rootId);
+    scheduleCatalogAutoSave();
+  } catch (error) {
+    byId('catalog-status').textContent = error.message;
+  } finally {
+    byId('catalog-save').disabled = !canWrite();
+  }
+}
+
+function restoreCatalogAction() {
+  const rootId = model.catalogRootId;
+  const preview = model.catalogPreview;
+  if (!rootId || !preview || preview.found === false) return;
+  openDecision({
+    title: '恢复库信息？',
+    text: `将只补充空字段和缺失版本，不覆盖已有非空字段；不移动游戏文件。
+仍有 ${count(asList(preview.conflicts).length)} 项冲突会保留本地值。`,
+    label: '确认恢复',
+    onConfirm: async () => {
+      try {
+        const result = await request('/api/catalog/restore', { rootId, confirm: true });
+        showNotice('success', `库信息已恢复：新增作品 ${count(result.createdWorks)}、补充字段 ${count(result.fields)}、新增版本 ${count(result.createdReleases)}。`);
+        await loadState();
+        renderAll();
+        await checkCatalog(rootId);
+      } catch (error) { showNotice('error', error.message); }
+    },
+  });
+}
+
+function scheduleCatalogAutoSave() {
+  if (model.catalogAutoTimer) clearTimeout(model.catalogAutoTimer);
+  model.catalogAutoTimer = null;
+  if (model.view !== 'migration-catalog' || !model.catalogRootId || !canWrite()) return;
+  model.catalogAutoTimer = setTimeout(() => {
+    model.catalogAutoTimer = null;
+    if (model.view !== 'migration-catalog' || !model.catalogRootId) return;
+    void saveCatalogAction();
+  }, 20_000);
+}
+
+async function detectCatalogForRoot(rootId) {
+  if (!rootId) return;
+  try {
+    const preview = await request(`/api/catalog/preview?rootId=${encodeURIComponent(rootId)}`);
+    if (!preview?.found) return;
+    model.catalogDetectedRootId = rootId;
+    byId('catalog-detect-text').textContent =
+      `发现库信息（${count(preview.remoteWorks)} 作品 / ${count(preview.remoteReleases)} 版本，生成于 ${display(preview.generatedAt, '未知时间')}）`;
+    byId('catalog-detect-banner').hidden = false;
+  } catch { /* detection is best effort */ }
+}
+
+function mergeTierLabel(tier) {
+  return tier === 'A' ? 'A · RJ/路径' : tier === 'B' ? 'B · 标题+社团'
+    : tier === 'C' ? 'C · 别名/中文' : tier === 'D' ? 'D · 仅相似' : tier === 'conflict' ? '冲突' : '未匹配';
+}
+
+function renderMergePreview() {
+  const data = model.mergePreview;
+  const summary = byId('merge-summary');
+  const wrap = byId('merge-table-wrap');
+  if (!summary || !wrap) return;
+  summary.hidden = !data;
+  wrap.hidden = !data;
+  byId('merge-batch-a').disabled = !canWrite() || !data || data.summary.A === 0;
+  if (!data) return;
+  summary.textContent = `来源：${display(data.sourcePath)}；作品 ${count(data.works)}；A ${count(data.summary.A)}、B ${count(data.summary.B)}、C ${count(data.summary.C)}、D ${count(data.summary.D)}、未匹配 ${count(data.summary.unmatched)}、冲突 ${count(data.summary.conflicts)}。`;
+  const rows = asList(data.clusters).map((cluster) => {
+    const skipped = model.mergeSkipped.has(cluster.clusterId);
+    const tr = el('tr');
+    const source = el('td');
+    source.append(el('strong', '', display(cluster.source.displayName, display(cluster.source.titleJp, '未命名作品'))),
+      el('small', '', `RJ ${display(cluster.source.rj, '—')} · ${count(cluster.source.releaseCount)} 个版本`));
+    const target = el('td');
+    target.append(cluster.target
+      ? el('strong', '', `作品 #${cluster.target.workId} ${display(cluster.target.displayName, '')}`)
+      : el('span', 'badge skipped', '未匹配'));
+    const tier = el('td');
+    tier.append(el('span', `badge ${cluster.tier === 'A' ? 'accepted' : cluster.tier === 'B' ? 'role-default' : 'skipped'}`, mergeTierLabel(cluster.tier)));
+    const fields = el('td');
+    for (const field of asList(cluster.fields).slice(0, 8)) {
+      fields.append(el('div', field.state === 'conflict' ? 'merge-field conflict' : 'merge-field',
+        `${field.label}：${field.state === 'fill' ? `补「${display(field.remote, '空')}」` : field.state === 'conflict' ? '本地/来源不一致' : '保留本地'}`));
+    }
+    const releases = el('td');
+    for (const release of asList(cluster.releases).slice(0, 6)) releases.append(el('div', '', display(release.relPath, '—')));
+    const actions = el('td');
+    const group = el('div', 'release-actions');
+    if (skipped) {
+      group.append(el('span', 'badge skipped', '已保留两者'));
+      const restore = makeButton('恢复判断', 'button secondary compact', () => {
+        model.mergeSkipped.delete(cluster.clusterId);
+        renderMergePreview();
+      });
+      group.append(restore);
+    } else if (cluster.canMerge && cluster.target) {
+      const button = makeButton('合并', 'button secondary compact', () => executeMergeDecisions([cluster]));
+      button.disabled = !canWrite();
+      group.append(button);
+      const keep = makeButton('保持两者', 'button secondary compact', () => {
+        model.mergeSkipped.add(cluster.clusterId);
+        renderMergePreview();
+      });
+      keep.disabled = !canWrite();
+      group.append(keep);
+      const notDuplicate = makeButton('并非重复', 'button secondary compact', () => {
+        model.mergeSkipped.add(cluster.clusterId);
+        renderMergePreview();
+      });
+      notDuplicate.disabled = !canWrite();
+      group.append(notDuplicate);
+    } else {
+      group.append(el('span', 'badge skipped', '不可自动合并'));
+    }
+    actions.append(group);
+    tr.append(source, target, tier, fields, releases, actions);
+    return tr;
+  });
+  byId('merge-rows').replaceChildren(...rows);
+}
+
+async function readMergeSourceAction() {
+  const input = byId('merge-source-path');
+  const sourcePath = input.value.trim();
+  if (!sourcePath) { byId('merge-status').textContent = '请输入来源 library.db 或库信息目录。'; return; }
+  model.mergeSourcePath = sourcePath;
+  model.mergeLoading = true;
+  model.mergeError = null;
+  byId('merge-loading').hidden = false;
+  byId('merge-error').hidden = true;
+  byId('merge-status').textContent = '正在读取并匹配…';
+  try {
+    model.mergePreview = await request('/api/merge/preview', { sourcePath });
+    model.mergeSkipped.clear();
+    byId('merge-status').textContent = model.mergePreview.summary.total ? '已生成预览；合并前会自动备份。' : '来源中没有可合并作品。';
+    renderMergePreview();
+  } catch (error) {
+    model.mergePreview = null;
+    model.mergeError = error.message;
+    byId('merge-error').hidden = false;
+    byId('merge-error-message').textContent = error.message;
+    byId('merge-status').textContent = error.message;
+  } finally {
+    model.mergeLoading = false;
+    byId('merge-loading').hidden = true;
+  }
+}
+
+function executeMergeDecisions(clusters) {
+  const data = model.mergePreview;
+  if (!data || !clusters.length || !canWrite()) return;
+  const decisions = clusters.filter((cluster) => cluster.canMerge && cluster.target)
+    .map((cluster) => ({ sourceWorkId: cluster.sourceWorkId, targetWorkId: cluster.target.workId }));
+  if (!decisions.length) return;
+  openDecision({
+    title: '合并这些作品？',
+    text: `将把 ${count(decisions.length)} 个来源作品软合并到目标作品；先自动备份数据库，源作品只标记 merged_into_id，不删除。`,
+    label: '确认合并',
+    onConfirm: async () => {
+      try {
+        const result = await request('/api/merge/execute', {
+          sourcePath: data.sourcePath, decisions, confirm: true,
+        });
+        model.mergeMergeId = result.mergeId;
+        byId('merge-result').hidden = false;
+        byId('merge-result-summary').textContent = `已合并 ${count(result.merged)} 组，跳过 ${count(result.skipped)} 组；备份：${result.backup?.snapshotPath ?? '未记录'}。`;
+        byId('merge-undo').disabled = !canWrite() || !result.merged;
+        byId('merge-status').textContent = '合并完成；可撤销本次合并。';
+        await loadState();
+        renderAll();
+        await readMergeSourceAction();
+      } catch (error) { showNotice('error', error.message); }
+    },
+  });
+}
+
+function undoMergeAction() {
+  if (!model.mergeMergeId || !canWrite()) return;
+  openDecision({
+    title: '撤销本次合并？',
+    text: '将把来源版本移回来源作品，并恢复合并前的字段；不会删除目标作品或游戏文件。',
+    label: '确认撤销',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        const result = await request('/api/merge/undo', { mergeId: model.mergeMergeId, confirm: true });
+        byId('merge-result-summary').textContent = `已撤销 ${count(result.results.filter((entry) => entry.status === 'undone').length)} 组。`;
+        byId('merge-undo').disabled = true;
+        model.mergeMergeId = null;
+        await loadState();
+        renderAll();
+        await readMergeSourceAction();
+      } catch (error) { showNotice('error', error.message); }
+    },
+  });
+}
+
+function syncRoots() {
+  return asList(model.state?.libraryRoots).filter((root) => root.online);
+}
+
+function populateSyncRoots() {
+  const select = byId('sync-root');
+  if (!select) return null;
+  const roots = syncRoots();
+  const current = model.syncRootId ?? (Number(select.value) || (roots[0]?.id ?? null));
+  selectValues(select, roots.map((root) => [String(root.id), `${display(root.label, root.path)} · ${root.path}`]),
+    current ? String(current) : '', roots[0] ? String(roots[0].id) : '');
+  model.syncRootId = Number(select.value) || null;
+  return model.syncRootId;
+}
+
+function renderSyncState() {
+  const status = model.syncStatusData;
+  const summary = byId('sync-summary');
+  if (!summary) return;
+  summary.hidden = !status && !model.syncPreview;
+  if (status?.device) {
+    const name = byId('sync-device-name');
+    if (!name.value) name.value = status.device.deviceName ?? '';
+  }
+  const preview = model.syncPreview;
+  summary.textContent = preview
+    ? `本机：${display(status?.device?.deviceName, '本机')}；收到 ${count(preview.incomingDevices.length)} 台设备的 manifest；可应用 ${count(preview.changes.length)} 个字段，冲突 ${count(preview.conflicts.length)}，未匹配 ${count(preview.unknown.length)}。`
+    : status ? `本机：${display(status.device?.deviceName, '本机')}；上次同步：${display(status.lastSyncAt, '尚未同步')}；待处理冲突：${count(model.syncConflicts.length)}。` : '';
+  const conflicts = model.syncConflicts;
+  byId('sync-conflicts-wrap').hidden = conflicts.length === 0;
+  byId('sync-conflict-list').replaceChildren(...conflicts.map((conflict) => {
+    const li = el('li', 'sync-conflict');
+    li.append(el('strong', '', `${display(conflict.displayName, `作品 #${conflict.workId}`)} · ${conflict.field}`),
+      el('p', '', `本地「${display(conflict.localValue, '空')}」 / 设备 ${conflict.deviceId}「${display(conflict.remoteValue, '空')}」`));
+    const actions = el('div', 'release-actions');
+    for (const [choice, label] of [['local', '保留本地'], ['remote', '采用远端'], ['dismiss', '忽略']]) {
+      const button = makeButton(label, 'button secondary compact', () => resolveSyncConflictAction(conflict, choice));
+      button.disabled = !canWrite();
+      actions.append(button);
+    }
+    li.append(actions);
+    return li;
+  }));
+}
+
+async function loadSyncStatus() {
+  const rootId = populateSyncRoots();
+  if (!rootId) { byId('sync-status').textContent = '没有在线库根。'; return; }
+  model.syncLoading = true;
+  model.syncError = null;
+  byId('sync-loading').hidden = false;
+  byId('sync-error').hidden = true;
+  try {
+    const [status, conflicts] = await Promise.all([
+      request(`/api/sync/status?rootId=${encodeURIComponent(rootId)}`),
+      request(`/api/sync/conflicts?rootId=${encodeURIComponent(rootId)}`),
+    ]);
+    model.syncStatusData = status;
+    model.syncConflicts = asList(conflicts.items);
+    if (status.device?.deviceId) model.syncDeviceId = status.device.deviceId;
+    byId('sync-status').textContent = status.lastSyncAt ? '已读取同步状态。' : '尚未同步；点击立即同步读取其他设备的 manifest。';
+    renderSyncState();
+  } catch (error) {
+    model.syncError = error.message;
+    byId('sync-error').hidden = false;
+    byId('sync-error-message').textContent = error.message;
+  } finally {
+    model.syncLoading = false;
+    byId('sync-loading').hidden = true;
+  }
+}
+
+async function applySyncPreview({ auto = false } = {}) {
+  const preview = model.syncPreview;
+  const rootId = model.syncRootId;
+  if (!preview || !rootId || !canWrite()) return;
+  if (!auto) {
+    const text = `将应用 ${count(preview.changes.length)} 个较新的远端字段，并记录 ${count(preview.conflicts.length)} 个冲突；不覆盖本地更新的值，不移动游戏文件。`;
+    openDecision({ title: '应用设备同步？', text, label: '确认同步', onConfirm: () => applySyncPreview({ auto: true }) });
+    return;
+  }
+  try {
+    const result = await request('/api/sync/apply', {
+      rootId, confirm: true, deviceName: byId('sync-device-name').value.trim() || undefined,
+    });
+    model.syncPreview = result;
+    byId('sync-status').textContent = `同步完成：应用 ${count(result.appliedCount)} 个字段，冲突 ${count(result.conflictCount)}。`;
+    await loadState();
+    renderAll();
+    await loadSyncStatus();
+  } catch (error) {
+    byId('sync-status').textContent = error.message;
+  }
+}
+
+async function syncNow({ auto = false } = {}) {
+  const rootId = populateSyncRoots();
+  if (!rootId || !canWrite()) return;
+  try {
+    model.syncPreview = await request('/api/sync/preview', {
+      rootId, deviceName: byId('sync-device-name').value.trim() || undefined,
+    });
+    byId('sync-status').textContent = `读取完成：可应用 ${count(model.syncPreview.changes.length)} 个字段，冲突 ${count(model.syncPreview.conflicts.length)}。`;
+    renderSyncState();
+    if (model.syncPreview.changes.length || model.syncPreview.conflicts.length) {
+      await applySyncPreview({ auto });
+    } else {
+      await loadSyncStatus();
+    }
+  } catch (error) {
+    byId('sync-status').textContent = error.message;
+  }
+}
+
+async function resolveSyncConflictAction(conflict, choice) {
+  if (!canWrite()) return;
+  openDecision({
+    title: choice === 'remote' ? '采用远端值？' : choice === 'local' ? '保留本地值？' : '忽略该冲突？',
+    text: `作品 #${conflict.workId} · ${conflict.field}。此操作只处理这一条冲突。`,
+    label: '确认',
+    danger: choice === 'remote',
+    onConfirm: async () => {
+      try {
+        await request('/api/sync/conflicts/resolve', { conflictId: conflict.id, choice, confirm: true });
+        await loadSyncStatus();
+      } catch (error) { showNotice('error', error.message); }
+    },
+  });
+}
+
+function scheduleSyncAuto() {
+  if (model.syncTimer) clearTimeout(model.syncTimer);
+  model.syncTimer = null;
+  const enabled = byId('sync-enabled')?.checked;
+  if (!enabled || model.view !== 'migration-sync' || !canWrite()) return;
+  model.syncTimer = setTimeout(() => {
+    model.syncTimer = null;
+    if (model.view !== 'migration-sync' || !byId('sync-enabled')?.checked) return;
+    void syncNow({ auto: true }).finally(() => scheduleSyncAuto());
+  }, 45_000);
+}
+
+function updateTransferControls() {
+  const button = byId('migration-transfer-preview');
+  if (!button) return;
+  const target = Number(byId('migration-target-root')?.value);
+  button.disabled = !canWrite() || model.transferSelection.size === 0 || !Number.isSafeInteger(target) || target <= 0;
+}
+
+function renderTransferPreview() {
+  const panel = byId('migration-transfer-preview-panel');
+  const preview = model.transferPreview;
+  if (!panel) return;
+  panel.hidden = !preview;
+  if (!preview) return;
+  byId('migration-transfer-preview-summary').textContent =
+    `目标：${display(preview.targetRoot, '未记录')}；可复制 ${count(preview.summary.ready)} 个、` +
+    `跳过 ${count(preview.summary.skipped)} 个；预计 ${formatBytes(preview.summary.bytes)}，约 ${count(preview.summary.estimatedSeconds)} 秒。`;
+  const rows = asList(preview.entries).map((entry) => {
+    const li = el('li');
+    li.append(el('strong', '', `#${entry.sourceReleaseId} ${display(entry.title, display(entry.titleJp, '未命名作品'))}`),
+      el('p', '', entry.action === 'ready' ? `复制到 ${entry.targetRel}` : `跳过：${entry.reason || '目标已有登记'}`),
+      el('small', 'path', `${entry.sourceRoot} / ${entry.sourceRel}`));
+    return li;
+  });
+  byId('migration-transfer-preview-list').replaceChildren(...rows);
+  byId('migration-transfer-execute').disabled = !canWrite() || preview.summary.ready === 0;
+}
+
+async function previewTransferAction() {
+  if (!canWrite() || !model.transferSelection.size) return;
+  const targetRootId = Number(byId('migration-target-root').value);
+  if (!Number.isSafeInteger(targetRootId) || targetRootId <= 0) return;
+  const button = byId('migration-transfer-preview');
+  button.disabled = true;
+  setBusy(true);
+  try {
+    const data = await request('/api/transfer/preview', {
+      sourceReleaseIds: [...model.transferSelection], targetRootId,
+    });
+    model.transferPreview = data;
+    renderTransferPreview();
+  } catch (error) {
+    showNotice('error', error.message);
+  } finally {
+    setBusy(false);
+    updateTransferControls();
+  }
+}
+
+async function pollTransferJob(jobId) {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    try {
+      const data = await request(`/api/transfer/job?id=${encodeURIComponent(jobId)}`);
+      const job = data.job;
+      model.transferJob = job;
+      const status = byId('migration-transfer-job');
+      if (status) {
+        status.hidden = false;
+        status.textContent = job.status === 'running' ? `正在复制… ${count(job.progress)}/${count(job.total || 0)}` 
+          : job.status === 'done' ? `复制完成：成功 ${count(job.result?.copied || 0)}，失败 ${count(job.result?.failed || 0)}。可检查并单独清理源。`
+            : `复制失败：${job.error || '请查看日志'}`;
+      }
+      if (job.status !== 'running') {
+        if (job.status === 'done') {
+          byId('migration-transfer-clean-panel').hidden = false;
+          byId('migration-transfer-clean-preview').dataset.batchId = job.result?.batchId || '';
+          await loadMigrationCoverage({
+            sourceRootId: Number(byId('migration-source-root').value) || null,
+            targetRootId: Number(byId('migration-target-root').value) || null,
+          });
+        }
+        return;
+      }
+    } catch (error) {
+      if (byId('migration-transfer-job')) {
+        byId('migration-transfer-job').hidden = false;
+        byId('migration-transfer-job').textContent = error.message;
+      }
+      return;
+    }
+  }
+}
+
+async function executeTransferAction() {
+  const preview = model.transferPreview;
+  if (!canWrite() || !preview?.token) return;
+  const button = byId('migration-transfer-execute');
+  button.disabled = true;
+  try {
+    const data = await request('/api/transfer/execute', { token: preview.token, confirm: true });
+    model.transferPreview = null;
+    renderTransferPreview();
+    byId('migration-transfer-job').hidden = false;
+    byId('migration-transfer-job').textContent = '已开始复制，可以继续浏览；完成后可单独清理源。';
+    void pollTransferJob(data.jobId);
+  } catch (error) {
+    showNotice('error', error.message);
+    button.disabled = false;
+  }
+}
+
+function renderTransferCleanPreview() {
+  const preview = model.transferCleanPreview;
+  const panel = byId('migration-transfer-clean-panel');
+  if (!panel) return;
+  panel.hidden = !preview;
+  if (!preview) return;
+  const rows = asList(preview.entries).map((entry) => {
+    const li = el('li');
+    li.append(el('strong', '', `#${entry.sourceReleaseId}`),
+      el('p', '', entry.action === 'ready' ? '可清理源目录并回收源登记' : `跳过：${entry.reason}`));
+    return li;
+  });
+  byId('migration-transfer-clean-list').replaceChildren(...rows);
+  const execute = byId('migration-transfer-clean-execute');
+  execute.disabled = !canWrite() || preview.ready === 0;
+  execute.dataset.batchId = preview.batchId;
+}
+
+async function previewTransferClean() {
+  const batchId = model.transferJob?.result?.batchId
+    || byId('migration-transfer-clean-preview').dataset.batchId;
+  if (!batchId) { showNotice('error', '还没有已完成的转移批次。'); return; }
+  try {
+    model.transferCleanPreview = await request('/api/transfer/clean-preview', { batchId });
+    renderTransferCleanPreview();
+  } catch (error) { showNotice('error', error.message); }
+}
+
+async function executeTransferClean() {
+  const batchId = byId('migration-transfer-clean-execute').dataset.batchId;
+  if (!batchId || !canWrite()) return;
+  openDecision({
+    title: '清理源目录？',
+    text: '只清理已复制且校验通过的源目录及其平台登记；此操作会删除源文件。',
+    label: '确认清理源',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        const data = await request('/api/transfer/clean', { batchId, confirm: true });
+        showNotice('success', `已清理 ${count(data.cleanedCount)} 个源目录。`);
+        model.transferCleanPreview = null;
+        renderTransferCleanPreview();
+        await loadMigrationCoverage();
+      } catch (error) { showNotice('error', error.message); }
+    },
+  });
+}
+
 async function loadMigrations() {
   if (model.migrationsLoading) return;
   model.migrationsLoading = true;
   model.migrationsError = null;
   renderMigrations();
   try {
-    const data = await request('/api/migrations?limit=200');
+    const [data, ops] = await Promise.all([
+      request('/api/migrations?limit=200'),
+      request('/api/operations/history?limit=200').catch(() => ({ items: [] })),
+    ]);
     if (!data || typeof data !== 'object' || !Array.isArray(data.items)) {
       throw new RequestError('迁移历史返回的数据结构不完整。', 0);
     }
     model.migrations = data.items;
+    model.operations = Array.isArray(ops?.items) ? ops.items : [];
     model.migrationsLoaded = true;
   } catch (error) {
     model.migrations = null;
@@ -9571,6 +10447,24 @@ function confirmRenameRollback(row) {
     onConfirm: () => mutate('/api/rename/rollback', { logId: row.id, confirm: true }, '改名已回滚。', {
       onSaved: () => { loadRenamePlan(); loadMigrations(); }
     })
+  });
+}
+
+function confirmTransferRollback(batchId) {
+  if (!canWrite() || !batchId) return;
+  openDecision({
+    title: '回滚这次库间复制？',
+    text: '只把复制到目标库的版本移入目标库垃圾桶，不删除源目录；之后仍可在垃圾桶还原。',
+    label: '确认回滚复制',
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await request('/api/transfer/rollback', { batchId, confirm: true });
+        showNotice('success', '库间复制已回滚；源目录未改动。');
+        await loadMigrations();
+        await loadMigrationCoverage();
+      } catch (error) { showNotice('error', error.message); }
+    },
   });
 }
 
@@ -9614,7 +10508,60 @@ function renderMigrations() {
     tr.append(id, op, at, from, to, result, actions);
     return tr;
   });
-  body.replaceChildren(...rows);
+  const transferRows = asList(model.operations)
+    .filter((item) => item.kind === 'transfer' && item.batchId)
+    .map((item) => {
+      const tr = el('tr');
+      const id = el('td', '', `#${item.id}`);
+      const op = el('td');
+      op.append(el('span', 'badge', OP_LABEL.get('transfer')));
+      const at = el('td', '', formatTimestamp(item.createdAt) || '未记录');
+      const from = el('td');
+      from.append(el('bdi', 'path', [item.sourceRoot, item.oldRel].filter(Boolean).join(' / ')));
+      const to = el('td');
+      to.append(el('bdi', 'path', [item.targetRoot, item.newRel].filter(Boolean).join(' / ')));
+      const result = el('td');
+      result.append(el('span', `badge ${item.status === 'rolled_back' ? 'skipped' : item.ok ? 'accepted' : 'pending'}`,
+        item.status === 'rolled_back' ? '已回滚' : item.ok ? '成功' : '失败'));
+      if (item.sourceDeleted) result.append(el('small', '', '源已清理'));
+      const actions = el('td');
+      const group = el('div', 'release-actions');
+      if (item.status === 'done' && !item.sourceDeleted) {
+        const rollback = makeButton('回滚复制', 'button secondary compact disk-action', () => confirmTransferRollback(item.batchId));
+        rollback.disabled = !canWrite();
+        group.append(rollback);
+      }
+      actions.append(group);
+      tr.append(id, op, at, from, to, result, actions);
+      return tr;
+    });
+  const mergeRows = asList(model.operations)
+    .filter((item) => item.kind === 'merge' && item.mergeId)
+    .map((item) => {
+      const tr = el('tr');
+      const id = el('td', '', `#${item.id}`);
+      const op = el('td');
+      op.append(el('span', 'badge', OP_LABEL.get('merge')));
+      const at = el('td', '', formatTimestamp(item.createdAt) || '未记录');
+      const from = el('td', '', item.mapping?.sourceWorkId ? `来源作品 #${item.mapping.sourceWorkId}` : '—');
+      const to = el('td', '', item.target ?? '—');
+      const result = el('td');
+      result.append(el('span', `badge ${item.ok ? 'accepted' : 'skipped'}`, item.ok ? '已合并' : '已撤销'));
+      const actions = el('td');
+      const group = el('div', 'release-actions');
+      if (item.ok) {
+        const undo = makeButton('撤销合并', 'button secondary compact disk-action', () => {
+          model.mergeMergeId = item.mergeId;
+          undoMergeAction();
+        });
+        undo.disabled = !canWrite();
+        group.append(undo);
+      }
+      actions.append(group);
+      tr.append(id, op, at, from, to, result, actions);
+      return tr;
+    });
+  body.replaceChildren(...rows, ...transferRows, ...mergeRows);
   updateControls();
 }
 
@@ -10435,8 +11382,8 @@ byId('root-form').addEventListener('submit', (event) => {
       return;
     }
     mutate('/api/library-root', { action: 'save', label, path }, '库根已创建。', {
-      onSaved: () => resetRootEditor()
-    });
+    onSaved: (response) => { resetRootEditor(); if (response?.id) void detectCatalogForRoot(response.id); }
+  });
     return;
   }
   mutate('/api/library-root', { action: 'save', id: model.rootId, label }, '库根名称已保存。', {
@@ -10698,6 +11645,58 @@ byId('rename-check-page').addEventListener('change', (event) => {
   renderRename();
 });
 byId('migrations-reload').addEventListener('click', () => loadMigrations());
+for (const button of document.querySelectorAll('[data-migration-tab]')) {
+  button.addEventListener('click', () => setView(`migration-${button.dataset.migrationTab}`));
+}
+byId('migration-coverage-reload')?.addEventListener('click', () => loadMigrationCoverage({
+  sourceRootId: Number(byId('migration-source-root').value) || null,
+  targetRootId: Number(byId('migration-target-root').value) || null,
+}));
+byId('migration-target-root')?.addEventListener('change', updateTransferControls);
+byId('migration-transfer-preview')?.addEventListener('click', previewTransferAction);
+byId('migration-transfer-execute')?.addEventListener('click', executeTransferAction);
+byId('migration-transfer-cancel')?.addEventListener('click', () => { model.transferPreview = null; renderTransferPreview(); });
+byId('migration-transfer-clean-preview')?.addEventListener('click', previewTransferClean);
+byId('migration-transfer-clean-execute')?.addEventListener('click', executeTransferClean);
+byId('catalog-root')?.addEventListener('change', () => {
+  model.catalogRootId = Number(byId('catalog-root').value) || null;
+  void checkCatalog(model.catalogRootId).then(() => scheduleCatalogAutoSave());
+});
+byId('catalog-check')?.addEventListener('click', () => checkCatalog());
+byId('catalog-save')?.addEventListener('click', saveCatalogAction);
+byId('catalog-restore')?.addEventListener('click', restoreCatalogAction);
+byId('catalog-ignore')?.addEventListener('click', () => { byId('catalog-preview').hidden = true; });
+byId('catalog-detect-preview')?.addEventListener('click', () => {
+  model.catalogDetectedRootId = model.catalogDetectedRootId ?? null;
+  byId('catalog-detect-banner').hidden = true;
+  setView('migration-catalog');
+  if (model.catalogDetectedRootId) void checkCatalog(model.catalogDetectedRootId);
+});
+byId('catalog-detect-ignore')?.addEventListener('click', () => { byId('catalog-detect-banner').hidden = true; });
+byId('merge-read')?.addEventListener('click', readMergeSourceAction);
+byId('merge-batch-a')?.addEventListener('click', () => {
+  executeMergeDecisions(asList(model.mergePreview?.clusters).filter((cluster) =>
+    cluster.tier === 'A' && cluster.canMerge && !model.mergeSkipped.has(cluster.clusterId)));
+});
+byId('merge-undo')?.addEventListener('click', undoMergeAction);
+byId('sync-now')?.addEventListener('click', () => syncNow());
+byId('sync-root')?.addEventListener('change', () => {
+  model.syncRootId = Number(byId('sync-root').value) || null;
+  void loadSyncStatus().then(() => scheduleSyncAuto());
+});
+byId('sync-enabled')?.addEventListener('change', () => {
+  try { localStorage.setItem('buttercoding.sync.enabled', byId('sync-enabled').checked ? '1' : '0'); } catch { /* storage is optional */ }
+  scheduleSyncAuto();
+});
+for (const id of ['migration-source-root', 'migration-target-root']) {
+  byId(id)?.addEventListener('change', () => loadMigrationCoverage({
+    sourceRootId: Number(byId('migration-source-root').value) || null,
+    targetRootId: Number(byId('migration-target-root').value) || null,
+  }));
+}
+for (const id of ['library-presence', 'library-compare-a', 'library-compare-b']) {
+  byId(id)?.addEventListener('change', () => renderLibrary());
+}
 byId('flatten-plan').addEventListener('click', () => loadFlattenPlan());
 byId('flatten-preview').addEventListener('click', () => previewFlatten());
 byId('flatten-execute').addEventListener('click', () => executeFlattenConfirmed());
@@ -10743,6 +11742,7 @@ byId('batch-tag-picker').append(batchTagPicker.node);
 const releaseTagPicker = createTagPicker({ placeholder: '搜索或新建标签…' });
 byId('release-tags-picker').append(releaseTagPicker.node);
 
+initMigrationPanels();
 setView(viewFromLocation(), false, false);
 void refresh().then(() => {
   document.documentElement.dataset.appReady = model.state ? 'true' : 'false';

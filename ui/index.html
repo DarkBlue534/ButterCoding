@@ -53,6 +53,10 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3"/></svg>
           <span>导入/导出游戏</span>
         </button>
+        <button type="button" data-view="migration">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6zM10 8h4M10 17h4"/></svg>
+          <span>数据迁移</span>
+        </button>
         <button type="button" id="nav-recent-metadata">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 5h16v14H4zM8 9h8M8 13h8M8 17h5"/></svg>
           <span>最近入库资料审核</span>
@@ -84,10 +88,6 @@
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 13l2.5 2.5L16 10"/></svg>
           <span>候选复核</span><span id="nav-pending" class="nav-count" hidden></span>
         </button>
-        <button type="button" data-view="migrate">
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M3 6h7l2 3h9v10H3zM3 13h18M8 17h8m-3-3 3 3-3 3"/></svg>
-          <span>迁移</span>
-        </button>
         <button type="button" data-view="trash">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v5m4-5v5"/></svg>
           <span>垃圾桶</span><span id="nav-trash" class="nav-count" aria-label="垃圾桶条目数" hidden></span>
@@ -105,6 +105,11 @@
       <footer class="sidebar-note"><span class="local-dot" aria-hidden="true"></span><span>本地工作区<br><small id="desktop-mode">仅管理记录</small></span></footer>
     </aside>
 
+    <div id="catalog-detect-banner" class="notice catalog-detect-banner" hidden role="status" aria-live="polite">
+      <span id="catalog-detect-text"></span>
+      <button type="button" id="catalog-detect-preview" class="button secondary compact">预览恢复</button>
+      <button type="button" id="catalog-detect-ignore" class="button secondary compact">忽略</button>
+    </div>
     <main id="main" class="main" data-current-view="home" tabindex="-1">
       <div class="command-bar">
         <div class="command-location"><span>ButterCoding</span><span aria-hidden="true">/</span><strong id="command-view">首页</strong></div>
@@ -342,7 +347,7 @@
             <p class="help">2dfan 已接入为 DLsite/VNDB 都无结果时的低频备选；萌娘百科目前 API 返回 403，先使用站内搜索链接人工确认。</p>
             <form id="draft-form" class="intake-form">
               <label class="field"><span>游戏标题 / 资源站标题</span><input id="draft-title" type="text" maxlength="300" placeholder="例如：驱魔少女夏洛特" required></label>
-              <label class="field"><span>本地路径（可选）</span><input id="draft-path" type="text" maxlength="1000" placeholder="D:\BaiduNetdiskDownload\..."></label>
+              <label class="field"><span>本地路径（可选）</span><input id="draft-path" type="text" maxlength="1000" placeholder="D:\Downloads\..."></label>
               <label class="field"><span>资源页 URL（可选）</span><input id="draft-url" type="text" maxlength="1000" placeholder="https://..."></label>
               <label class="field"><span>游戏类型</span><select id="draft-type"></select></label>
               <button type="submit" class="button primary compact">创建草稿</button>
@@ -394,6 +399,15 @@
               <label class="field"><span>翻译状态</span><select id="library-status"><option value="">全部翻译状态</option></select></label>
               <label class="field"><span>版本状态</span><select id="library-release-status"><option value="">全部版本状态</option></select></label>
               <label class="field"><span>库根</span><select id="library-root"><option value="">全部库根</option></select></label>
+              <label class="field"><span>对比库根 A</span><select id="library-compare-a"><option value="">自动选择</option></select></label>
+              <label class="field"><span>对比库根 B</span><select id="library-compare-b"><option value="">自动选择</option></select></label>
+              <label class="field"><span>库归属</span><select id="library-presence">
+                <option value="">全部库归属</option>
+                <option value="sourceOnly">仅 A 库有</option>
+                <option value="targetOnly">仅 B 库有</option>
+                <option value="both">两边都有</option>
+                <option value="other">其他库根</option>
+              </select></label>
               <label class="field"><span>标签</span><select id="library-tag"><option value="">全部标签</option></select></label>
               <label class="field"><span>社团</span><select id="library-circle"><option value="">全部社团</option></select></label>
               <label class="field"><span>发售年份</span><select id="library-year"><option value="">全部年份</option></select></label>
@@ -413,7 +427,7 @@
             </form>
             <div id="library-table-wrap" class="table-scroll" tabindex="0" role="region" aria-label="已入库表格">
               <table class="data-table">
-                <thead><tr><th scope="col" class="check-column"><input id="library-check-page" type="checkbox" aria-label="勾选当前页所有条目" title="勾选当前页所有条目"></th><th scope="col">作品 / 本地目录</th><th scope="col">分类 / 引擎</th><th scope="col">RJ 番号</th><th scope="col">翻译状态</th><th scope="col">版本归组</th><th scope="col">操作</th></tr></thead>
+                <thead><tr><th scope="col" class="check-column"><input id="library-check-page" type="checkbox" aria-label="勾选当前页所有条目" title="勾选当前页所有条目"></th><th scope="col">作品 / 本地目录</th><th scope="col">库</th><th scope="col">分类 / 引擎</th><th scope="col">RJ 番号</th><th scope="col">翻译状态</th><th scope="col">版本归组</th><th scope="col">操作</th></tr></thead>
                 <tbody id="library-rows"></tbody>
               </table>
             </div>
@@ -485,7 +499,152 @@
           </section>
         </section>
 
-        <section id="view-migrate" hidden aria-labelledby="page-heading">
+        <section id="view-migration" hidden aria-labelledby="page-heading">
+    <div class="migration-tabs" role="tablist" aria-label="数据迁移子页">
+      <button type="button" class="button secondary compact" data-migration-tab="overview" role="tab">概览</button>
+      <button type="button" class="button secondary compact" data-migration-tab="coverage" role="tab">库分布</button>
+      <button type="button" class="button secondary compact" data-migration-tab="transfer" role="tab">库间转移</button>
+      <button type="button" class="button secondary compact" data-migration-tab="organized" role="tab">目录整理</button>
+      <button type="button" class="button secondary compact" data-migration-tab="catalog" role="tab">库信息</button>
+      <button type="button" class="button secondary compact" data-migration-tab="merge" role="tab">库合并</button>
+      <button type="button" class="button secondary compact" data-migration-tab="sync" role="tab">设备同步</button>
+      <button type="button" class="button secondary compact" data-migration-tab="history" role="tab">操作历史</button>
+    </div>
+    <div id="view-migration-overview" class="migration-panel" data-migration-panel="overview">
+      <section class="card">
+        <div class="card-head"><div><h2>数据迁移概览</h2><p>先查看库分布和操作记录，再选择要执行的迁移。所有预览都不会移动或删除游戏文件。</p></div></div>
+        <div class="migration-overview-grid">
+          <div class="migration-stat"><span>库根数量</span><strong id="migration-stat-roots">—</strong></div>
+          <div class="migration-stat"><span>仅一个库根有的作品</span><strong id="migration-stat-single-root">—</strong></div>
+          <div class="migration-stat"><span>可合并重复数</span><strong id="migration-stat-duplicates">—</strong></div>
+          <div class="migration-stat"><span>同步状态</span><strong id="migration-stat-sync">即将上线</strong></div>
+          <div class="migration-stat"><span>上次库信息保存</span><strong id="migration-stat-catalog">尚未保存</strong></div>
+          <div class="migration-stat"><span>最近一次迁移/转移</span><strong id="migration-stat-last">—</strong></div>
+        </div>
+        <p id="migration-summary-status" class="help" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+    <div id="view-migration-coverage" class="migration-panel" data-migration-panel="coverage" hidden>
+      <section class="card">
+        <div class="card-head"><div><h2>库分布</h2><p>查看每个作品分别位于哪些库根。只读；不会移动文件。</p></div>
+          <button type="button" id="migration-coverage-reload" class="button secondary compact">刷新分布</button></div>
+        <div class="migration-coverage-controls">
+          <label class="field"><span>源库根 A</span><select id="migration-source-root"></select></label>
+          <label class="field"><span>目标库根 B</span><select id="migration-target-root"></select></label>
+          <button type="button" id="migration-transfer-preview" class="button primary" disabled>复制选中项到 B…</button>
+          <span id="migration-coverage-summary" class="help" role="status" aria-live="polite"></span>
+        </div>
+        <div id="migration-transfer-preview-panel" class="transfer-preview" hidden>
+          <h3>复制预览</h3>
+          <p id="migration-transfer-preview-summary" class="help"></p>
+          <ul id="migration-transfer-preview-list" class="flatten-rows"></ul>
+          <div class="form-actions">
+            <button type="button" id="migration-transfer-execute" class="button primary" disabled>确认复制（不删除源）</button>
+            <button type="button" id="migration-transfer-cancel" class="button secondary">取消</button>
+          </div>
+        </div>
+        <div id="migration-transfer-job" class="notice" role="status" aria-live="polite" hidden></div>
+        <div id="migration-transfer-clean-panel" class="transfer-preview" hidden>
+          <h3>清理源目录</h3>
+          <p class="help">只有复制已校验通过、源未在游玩时才能清理。清理会删除源目录并回收源登记，需要二次确认。</p>
+          <ul id="migration-transfer-clean-list" class="flatten-rows"></ul>
+          <div class="form-actions">
+            <button type="button" id="migration-transfer-clean-preview" class="button secondary">检查可清理项</button>
+            <button type="button" id="migration-transfer-clean-execute" class="button danger" disabled>确认清理源</button>
+          </div>
+        </div>
+        <div id="migration-coverage-loading" class="empty" hidden><strong>正在读取库分布…</strong></div>
+        <div id="migration-coverage-error" class="empty" hidden><strong>库分布读取失败</strong><p id="migration-coverage-error-message"></p></div>
+        <div id="migration-coverage-table-wrap" class="table-scroll" tabindex="0" role="region" aria-label="库分布表格" hidden>
+          <table class="data-table">
+            <thead><tr><th scope="col" class="check-column"><input id="migration-coverage-check-page" type="checkbox" aria-label="勾选当前页全部版本" title="勾选当前页全部版本"></th><th scope="col">作品</th><th scope="col">A 库版本</th><th scope="col">B 库版本</th><th scope="col">归属</th><th scope="col">版本位置</th></tr></thead>
+            <tbody id="migration-coverage-rows"></tbody>
+          </table>
+        </div>
+        <div id="migration-coverage-empty" class="empty" hidden><strong>没有可显示的作品</strong><p>入库后会在这里按库根汇总。</p></div>
+      </section>
+    </div>
+    <div id="view-migration-transfer" class="migration-panel" data-migration-panel="transfer" hidden>
+      <section class="card"><div class="card-head"><div><h2>库间转移</h2><p>先复制到目标库，校验通过后再单独清理源目录。本阶段尚未开放。</p></div></div><p class="empty">即将上线</p></section>
+    </div>
+    <div id="view-migration-organized" class="migration-panel" data-migration-panel="organized" hidden></div>
+    <div id="view-migration-catalog" class="migration-panel" data-migration-panel="catalog" hidden>
+      <section class="card">
+        <div class="card-head"><div><h2>库信息</h2><p>把作品与版本字段保存到库根的 <code>_ButterCoding\catalog.json</code>；换盘或换机后可预览恢复。不会移动游戏文件。</p></div></div>
+        <div class="catalog-controls">
+          <label class="field"><span>库根</span><select id="catalog-root"></select></label>
+          <button type="button" id="catalog-check" class="button secondary">检查库信息</button>
+          <button type="button" id="catalog-save" class="button primary">保存库信息</button>
+          <span id="catalog-status" class="help" role="status" aria-live="polite"></span>
+        </div>
+        <div id="catalog-loading" class="empty" hidden><strong>正在读取库信息…</strong></div>
+        <div id="catalog-error" class="empty" hidden><strong>库信息读取失败</strong><p id="catalog-error-message"></p></div>
+        <div id="catalog-preview" hidden>
+          <p id="catalog-preview-summary" class="help"></p>
+          <div id="catalog-preview-table-wrap" class="table-scroll" tabindex="0" role="region" aria-label="库信息恢复预览" hidden>
+            <table class="data-table">
+              <thead><tr><th scope="col">作品</th><th scope="col">匹配方式</th><th scope="col">待补字段</th><th scope="col">版本</th></tr></thead>
+              <tbody id="catalog-preview-rows"></tbody>
+            </table>
+          </div>
+          <div id="catalog-conflicts-wrap" hidden><h3>冲突（不覆盖本地非空值）</h3><ul id="catalog-conflict-list" class="flatten-rows"></ul></div>
+          <div class="form-actions">
+            <button type="button" id="catalog-restore" class="button primary" disabled>预览恢复…</button>
+            <button type="button" id="catalog-ignore" class="button secondary">忽略</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div id="view-migration-merge" class="migration-panel" data-migration-panel="merge" hidden>
+      <section class="card">
+        <div class="card-head"><div><h2>库合并</h2><p>读取另一个 <code>library.db</code> 或库信息目录，先备份、再预览，按 A/B/C/D 分档逐组或批量合并；使用软合并，不删除源作品。</p></div></div>
+        <div class="merge-controls">
+          <label class="field"><span>来源路径</span><input id="merge-source-path" type="text" placeholder="例如 D:\GameLibrary\_ButterCoding\catalog.json 或另一个 library.db" autocomplete="off"></label>
+          <button type="button" id="merge-read" class="button primary">读取来源</button>
+          <button type="button" id="merge-batch-a" class="button secondary" disabled>批量合并 A 档</button>
+          <span id="merge-status" class="help" role="status" aria-live="polite"></span>
+        </div>
+        <div id="merge-loading" class="empty" hidden><strong>正在读取来源库…</strong></div>
+        <div id="merge-error" class="empty" hidden><strong>库合并读取失败</strong><p id="merge-error-message"></p></div>
+        <div id="merge-summary" class="merge-summary" hidden></div>
+        <div id="merge-table-wrap" class="table-scroll" tabindex="0" role="region" aria-label="库合并预览" hidden>
+          <table class="data-table">
+            <thead><tr><th scope="col">来源作品</th><th scope="col">目标作品</th><th scope="col">分档</th><th scope="col">字段差异</th><th scope="col">版本</th><th scope="col">操作</th></tr></thead>
+            <tbody id="merge-rows"></tbody>
+          </table>
+        </div>
+        <div id="merge-result" class="transfer-preview" hidden>
+          <h3>合并结果</h3>
+          <p id="merge-result-summary" class="help"></p>
+          <div class="form-actions">
+            <button type="button" id="merge-undo" class="button danger" disabled>撤销本次合并</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div id="view-migration-sync" class="migration-panel" data-migration-panel="sync" hidden>
+      <section class="card">
+        <div class="card-head"><div><h2>设备同步</h2><p>每台设备只写自己的 <code>.sync/&lt;设备&gt;/manifest.json</code>；按字段时间合并，不复制游戏文件，不覆盖更新的本地值。相同时间戳冲突需要你选择。</p></div></div>
+        <div class="sync-controls">
+          <label class="field"><span>库根</span><select id="sync-root"></select></label>
+          <label class="field"><span>本机名称</span><input id="sync-device-name" type="text" maxlength="40" placeholder="例如 书房台式机"></label>
+          <label class="checkbox-field"><input id="sync-enabled" type="checkbox"> 启用自动同步（约 45 秒）</label>
+          <button type="button" id="sync-now" class="button primary">立即同步</button>
+          <span id="sync-status" class="help" role="status" aria-live="polite"></span>
+        </div>
+        <div id="sync-loading" class="empty" hidden><strong>正在读取设备 manifest…</strong></div>
+        <div id="sync-error" class="empty" hidden><strong>设备同步失败</strong><p id="sync-error-message"></p></div>
+        <div id="sync-summary" class="merge-summary" hidden></div>
+        <div id="sync-conflicts-wrap" hidden>
+          <h3>待处理冲突</h3>
+          <ul id="sync-conflict-list" class="flatten-rows"></ul>
+        </div>
+      </section>
+    </div>
+    <div id="view-migration-history" class="migration-panel" data-migration-panel="history" hidden></div>
+  </section>
+
+  <section id="view-migrate" hidden aria-labelledby="page-heading">
           <section class="card migrate-card" aria-labelledby="migrate-rename-title">
             <div class="card-head">
               <div><h2 id="migrate-rename-title">目录改名</h2><p>按统一命名规则整理游戏目录。计划与预览都只读；预览为 dry-run，不会移动任何文件；只有「确认执行改名」并二次确认后才移动真实目录。</p></div>
@@ -661,7 +820,7 @@
                 <button type="button" class="button secondary compact" data-goto-view="duplicates">重复检测</button>
                 <button type="button" class="button secondary compact" data-goto-view="import">导入 / 导出游戏</button>
                 <button type="button" class="button secondary compact" data-goto-view="trash">垃圾桶</button>
-                <button type="button" class="button secondary compact" data-goto-view="migrate">迁移</button>
+                <button type="button" class="button secondary compact" data-goto-view="migration-organized">数据迁移</button>
                 <button type="button" class="button secondary compact" data-goto-view="options">翻译状态选项</button>
                 <button type="button" class="button secondary compact" data-goto-view="reports">验收报告</button>
               </div>
@@ -951,6 +1110,17 @@
     <p id="launch-method-version"></p>
     <p id="launch-method-current" hidden></p>
     <p id="launch-method-help"></p>
+    <div id="launch-method-entry" class="launch-method-entry">
+      <p id="launch-method-entry-state" class="meta"></p>
+      <button type="button" id="launch-method-entry-scan" class="button secondary compact desktop-action">扫描/登记启动入口</button>
+      <div id="launch-method-entry-panel" hidden>
+        <label class="field"><span>扫描到的启动文件</span><select id="launch-method-entry-select" class="desktop-action"></select></label>
+        <div class="form-actions">
+          <button type="button" id="launch-method-entry-save" class="button primary compact">设为启动入口</button>
+        </div>
+      </div>
+      <p id="launch-method-entry-feedback" class="form-feedback" role="status" hidden></p>
+    </div>
     <p id="launch-method-status" class="form-feedback" role="status" hidden></p>
     <p id="launch-method-error" class="form-feedback" data-kind="error" role="alert" hidden></p>
     <div id="launch-method-options" class="launch-method-options">

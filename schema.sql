@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS library_root (
   label         TEXT    NOT NULL,
   path          TEXT    NOT NULL UNIQUE,          -- 例 X:\Games
   mode          TEXT    NOT NULL DEFAULT 'absolute' CHECK (mode IN ('absolute','relative')),
+  catalog_id    TEXT,                              -- 库信息随盘走：稳定库标识
   scan_enabled  INTEGER NOT NULL DEFAULT 1,
   is_default    INTEGER NOT NULL DEFAULT 0,
   online        INTEGER NOT NULL DEFAULT 1,       -- 运行期状态：移动硬盘没插时置 0
@@ -44,6 +45,8 @@ CREATE TABLE IF NOT EXISTS work (
   cover_origin TEXT,                              -- 封面实际来源：dlsite / vndb / manual / none
   locked       INTEGER NOT NULL DEFAULT 0,        -- 1 = 人工锁定，抓取不覆盖
   note         TEXT,
+  portable_id  TEXT,                               -- 跨设备/跨库稳定 ID（允许 NULL）
+  merged_into_id INTEGER,                           -- 软合并目标 work；NULL = 未合并
   content_type TEXT,                                -- 人工预处理：RPG / ADV / ACT / SLG / OTHER
   favorite     INTEGER NOT NULL DEFAULT 0,
   rating       INTEGER CHECK (rating IS NULL OR rating BETWEEN 1 AND 5),
@@ -165,6 +168,7 @@ CREATE TABLE IF NOT EXISTS release (
   id                     INTEGER PRIMARY KEY,
   work_id                INTEGER NOT NULL REFERENCES work(id) ON DELETE CASCADE,
   library_root_id        INTEGER NOT NULL REFERENCES library_root(id),
+  portable_id            TEXT,                    -- 跨设备/跨库稳定 ID（允许 NULL）
   rel_path               TEXT    NOT NULL,        -- 相对库根的游戏目录名，例 RJ01590123_人妻セリアの堕落と背徳
   category               TEXT,                    -- Translated / RPG_C / Unity / ACT / GAL
   engine                 TEXT,                    -- rpgmaker_mz / nwjs / unity / kirikiri / renpy / wolf / unknown
@@ -332,6 +336,21 @@ CREATE TABLE IF NOT EXISTS edit_history (
   created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+-- 字段时间戳（毫秒）：供设备同步判断“谁更晚”。旧库由 openLibrary 幂等创建。
+CREATE TABLE IF NOT EXISTS work_field_time (
+  work_id       INTEGER NOT NULL REFERENCES work(id) ON DELETE CASCADE,
+  field         TEXT    NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (work_id, field)
+);
+CREATE TRIGGER IF NOT EXISTS trg_edit_history_work_field_time
+AFTER INSERT ON edit_history
+WHEN NEW.target = 'work'
+BEGIN
+  INSERT INTO work_field_time(work_id, field, updated_at_ms)
+  VALUES (NEW.target_id, NEW.field, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))
+  ON CONFLICT(work_id, field) DO UPDATE SET updated_at_ms = excluded.updated_at_ms;
+END;
 -- ============ 迁移日志（改名 / 平铺 / 修 gljson） ============
 CREATE TABLE IF NOT EXISTS migration_log (
   id         INTEGER PRIMARY KEY,
@@ -344,6 +363,68 @@ CREATE TABLE IF NOT EXISTS migration_log (
   detail     TEXT,
   created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
+
+-- ============ 数据迁移：转移 / 合并 / 同步冲突 ============
+-- migration_log.op 有 CHECK 约束，新操作不复用它；历史 UI 联合查询三张表。
+CREATE TABLE IF NOT EXISTS transfer_log (
+  id                INTEGER PRIMARY KEY,
+  batch_id          TEXT    NOT NULL,
+  work_id           INTEGER,
+  source_release_id INTEGER,
+  target_release_id INTEGER,
+  source_root       TEXT,
+  target_root       TEXT,
+  old_rel           TEXT,
+  new_rel           TEXT,
+  mode              TEXT    NOT NULL DEFAULT 'copy',
+  verified          INTEGER NOT NULL DEFAULT 0,
+  source_deleted    INTEGER NOT NULL DEFAULT 0,
+  status            TEXT    NOT NULL DEFAULT 'done',
+  detail            TEXT,
+  created_at        TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_transfer_log_batch ON transfer_log(batch_id);
+CREATE INDEX IF NOT EXISTS ix_transfer_log_work ON transfer_log(work_id);
+-- 库间复制 job 的状态持久化：服务重启后仍可查询；重启时 running 会被标成 interrupted。
+CREATE TABLE IF NOT EXISTS transfer_job (
+  id          TEXT PRIMARY KEY,
+  status      TEXT NOT NULL,
+  progress    INTEGER NOT NULL DEFAULT 0,
+  total       INTEGER NOT NULL DEFAULT 0,
+  message     TEXT,
+  token       TEXT,
+  batch_id    TEXT,
+  result_json TEXT,
+  error       TEXT,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_transfer_job_status ON transfer_job(status);
+CREATE TABLE IF NOT EXISTS merge_log (
+  id            INTEGER PRIMARY KEY,
+  merge_id      TEXT    NOT NULL,
+  source_kind   TEXT    NOT NULL,
+  source_ref    TEXT,
+  target_work_id INTEGER NOT NULL,
+  mapping_json  TEXT,
+  field_json    TEXT,
+  status        TEXT    NOT NULL DEFAULT 'done',
+  undone_at     TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_merge_log_target ON merge_log(target_work_id);
+CREATE TABLE IF NOT EXISTS sync_conflict (
+  id            INTEGER PRIMARY KEY,
+  work_id       INTEGER NOT NULL,
+  field         TEXT    NOT NULL,
+  local_value   TEXT,
+  remote_value  TEXT,
+  device_id     TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+  resolved_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_sync_conflict_open ON sync_conflict(work_id, resolved_at);
 
 -- ============ 垃圾桶 ============
 CREATE TABLE IF NOT EXISTS trash (

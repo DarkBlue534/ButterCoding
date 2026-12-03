@@ -20,6 +20,12 @@ import { importSaveVaultPackage } from './import-save-vault-package.mjs';
 import { listSaveConflicts } from './save-conflicts.mjs';
 import { archiveStatus, archiveStatusCsv, checkArchived } from './archive-status.mjs';
 import { executeRootRepair, planRootRepairFromDb } from './root-repair.mjs';
+import { libraryCoverage, migrationSummary } from './release-placement.mjs';
+import { createTransferJobs, executeCleanSource, previewCleanSource, previewTransfer, rollbackTransferBatch } from './transfer.mjs';
+import { previewCatalogImport, restoreCatalog, saveCatalog } from './portable-catalog.mjs';
+import { executeLibraryMerge, previewLibraryMerge, undoLibraryMerge } from './library-merge.mjs';
+import { applyDeviceSync, listSyncConflicts, previewDeviceSync, resolveSyncConflict, syncStatus } from './device-sync.mjs';
+import { listOperations } from './operation-history.mjs';
 import { migrateCovers, planCoverMigration } from './cover-migration.mjs';
 import { executeRename, planRenames, readMtoolRecords, rollbackRename, canonPath } from './rename.mjs';
 import { executeFlatten, planFlatten, rollbackFlatten } from './flatten.mjs';
@@ -238,6 +244,8 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
     ? folderPicker ?? pickWindowsFolder : null;
   let folderPickerActive = false;
   const token = randomBytes(32).toString('hex');
+  const transferSecret = randomBytes(32).toString('hex');
+  const transferJobs = createTransferJobs(db, { secret: transferSecret });
   const searchMetadataImpl = createGameMetadataSearch({ vndb: vndbSource, ...metadataSearchOptions });
   const searchMetadata = async (input) => {
     if (settings.read().lookupEnabled !== true) throw new ReviewError('联网资料查询已关闭，请在本机设置中开启。', 403, 'NETWORK_DISABLED');
@@ -862,6 +870,108 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
       if (req.method === 'GET' && path === '/api/migrations') {
         return json(res, 200, { items: listMigrations(db, { limit: Number(url.searchParams.get('limit') ?? 100) }) });
       }
+      if (req.method === 'GET' && path === '/api/operations/history') {
+        return json(res, 200, { items: listOperations(db, { limit: Number(url.searchParams.get('limit') ?? 200) }) });
+      }
+      if (req.method === 'GET' && path === '/api/migration/summary') {
+        return json(res, 200, { ok: true, ...migrationSummary(db) });
+      }
+      if (req.method === 'GET' && path === '/api/migration/coverage') {
+        const source = Number(url.searchParams.get('sourceRootId'));
+        const target = Number(url.searchParams.get('targetRootId'));
+        return json(res, 200, { ok: true, ...libraryCoverage(db, {
+          sourceRootId: Number.isSafeInteger(source) && source > 0 ? source : null,
+          targetRootId: Number.isSafeInteger(target) && target > 0 ? target : null,
+        }) });
+      }
+      if (req.method === 'POST' && path === '/api/transfer/preview') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...previewTransfer(db, {
+          sourceReleaseIds: body.sourceReleaseIds, targetRootId: body.targetRootId, secret: transferSecret,
+        }) });
+      }
+      if (req.method === 'POST' && path === '/api/transfer/execute') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        if (body.confirm !== true) throw new ReviewError('复制到其他库根需要明确确认', 409, 'CONFIRM_REQUIRED');
+        if (typeof body.token !== 'string') throw new ReviewError('转移计划无效，请重新预览', 400, 'TRANSFER_PLAN_INVALID');
+        const job = transferJobs.start(body.token);
+        return json(res, 202, { ok: true, jobId: job.id, status: job.status });
+      }
+      if (req.method === 'GET' && path === '/api/transfer/job') {
+        const job = transferJobs.get(url.searchParams.get('id'));
+        if (!job) throw new ReviewError('转移任务不存在或已过期', 404, 'TRANSFER_JOB_NOT_FOUND');
+        return json(res, 200, { ok: true, job });
+      }
+      if (req.method === 'POST' && path === '/api/transfer/clean-preview') {
+        assertCsrf(req);
+        return json(res, 200, { ok: true, ...previewCleanSource(db, await readBody(req)) });
+      }
+      if (req.method === 'POST' && path === '/api/transfer/clean') {
+        assertCsrf(req);
+        return json(res, 200, { ok: true, ...executeCleanSource(db, await readBody(req)) });
+      }
+      if (req.method === 'POST' && path === '/api/transfer/rollback') {
+        assertCsrf(req);
+        return json(res, 200, { ok: true, ...rollbackTransferBatch(db, await readBody(req)) });
+      }
+      if (req.method === 'GET' && path === '/api/catalog/preview') {
+        return json(res, 200, { ok: true, ...previewCatalogImport(db, { rootId: Number(url.searchParams.get('rootId')) }) });
+      }
+      if (req.method === 'POST' && path === '/api/catalog/save') {
+        assertCsrf(req);
+        return json(res, 200, { ok: true, ...saveCatalog(db, { rootId: (await readBody(req))?.rootId }) });
+      }
+      if (req.method === 'POST' && path === '/api/catalog/restore') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...restoreCatalog(db, { rootId: body.rootId, confirm: body.confirm === true }) });
+      }
+      if (req.method === 'POST' && path === '/api/merge/preview') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...previewLibraryMerge(db, { sourcePath: body.sourcePath }) });
+      }
+      if (req.method === 'POST' && path === '/api/merge/execute') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...executeLibraryMerge(db, {
+          sourcePath: body.sourcePath, decisions: body.decisions, dbPath, confirm: body.confirm === true,
+        }) });
+      }
+      if (req.method === 'POST' && path === '/api/merge/undo') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...undoLibraryMerge(db, { mergeId: body.mergeId, confirm: body.confirm === true }) });
+      }
+      if (req.method === 'GET' && path === '/api/sync/status') {
+        const rootId = Number(url.searchParams.get('rootId'));
+        return json(res, 200, { ok: true, ...syncStatus(db, { rootId: Number.isSafeInteger(rootId) && rootId > 0 ? rootId : null }) });
+      }
+      if (req.method === 'GET' && path === '/api/sync/conflicts') {
+        const rootId = Number(url.searchParams.get('rootId'));
+        return json(res, 200, { ok: true, ...listSyncConflicts(db, { rootId: Number.isSafeInteger(rootId) && rootId > 0 ? rootId : null }) });
+      }
+      if (req.method === 'POST' && path === '/api/sync/preview') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...previewDeviceSync(db, { rootId: body.rootId, deviceName: body.deviceName }) });
+      }
+      if (req.method === 'POST' && path === '/api/sync/apply') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...applyDeviceSync(db, {
+          rootId: body.rootId, deviceName: body.deviceName, confirm: body.confirm === true,
+        }) });
+      }
+      if (req.method === 'POST' && path === '/api/sync/conflicts/resolve') {
+        assertCsrf(req);
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ...resolveSyncConflict(db, {
+          conflictId: body.conflictId, choice: body.choice, confirm: body.confirm === true,
+        }) });
+      }
       if (req.method === 'GET' && path === '/api/archive-status') {
         if (!dbPath) throw new ReviewError('当前服务没有数据库路径，无法做归档对账；请用 --db 启动', 503, 'ARCHIVE_STATUS_UNAVAILABLE');
         let report;
@@ -1108,7 +1218,7 @@ export function createReviewServer(db, { logger = console, similarProbe, desktop
   });
   server.keepAliveTimeout = 3000;
   server.on('listening', () => importMetadata.start());
-  server.once('close', () => { importMetadata.stop(); sessionTracker.dispose?.(); });
+  server.once('close', () => { importMetadata.stop(); sessionTracker.dispose?.(); transferJobs.dispose?.(); });
   const assertCsrf = (req) => {
     const host = `127.0.0.1:${server.address()?.port}`;
     const supplied = req.headers['x-csrf-token'];

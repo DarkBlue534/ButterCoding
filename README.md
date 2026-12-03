@@ -2,7 +2,7 @@
 
 本地优先的 Windows 游戏库管理工具：扫描/导入游戏目录、查重、整理版本与存档位置，在本地核对新游戏资料候选，并能把游戏入口交给本机 MTool 或直接启动。
 
-> **重要（v1.1.0 缺陷）**：v1.1.0 在 Windows 系统代理开启时，联网查找与全 CG 存档检索可能超时；Steam 0 结果还可能被误报为 `INVALID_RESPONSE`。请升级到 **v1.1.2 或更新版本**，不要继续使用 v1.1.0。
+> **重要（v1.1.0 缺陷）**：v1.1.0 在 Windows 系统代理开启时，联网查找与全 CG 存档检索可能超时；Steam 0 结果还可能被误报为 `INVALID_RESPONSE`。请升级到 **v1.2.0 或更新版本**，不要继续使用 v1.1.0。
 
 - **只在本机运行**：服务只监听 `127.0.0.1`，不提供账号、云同步或遥测。
 - **免安装发行包**：Windows x64 ZIP，内置固定版本 Node.js 与 7-Zip ZS 解压组件（支持 LZ4/Zstd 等），解压双击即可用。
@@ -22,11 +22,12 @@
 - 启动方式按版本保存：使用本机 MTool，或手动选择启动文件；入口失效提示重选。
 - 本机 MTool 可选：只校验目录，不下载、不运行、不修改 MTool，也不执行游戏目录里的 MTool 脚本。
 - 备份与恢复：一致性 SQLite 快照 + JSONL 重建新库；存档仓库备份/还原需显式确认。
+- 数据迁移中心：库分布概览、库间转移、库信息随盘走、库合并、设备同步、操作历史；预览不移动文件，执行前备份并需确认。
 - 通用外部归档接入：本地 HTTP「预检 → 确认入库 → 资料审核」，附示例客户端，不绑定任何模型。
 
 ## 下载与运行
 
-到 [Releases](../../releases) 下载 `ButterCoding-v1.1.3-win-x64.zip` 和对应 `.sha256`：
+到 [Releases](../../releases) 下载 `ButterCoding-v1.2.0-win-x64.zip` 和对应 `.sha256`：
 
 1. 核对 SHA-256（可选）。
 2. 把 ZIP **完整解压**到普通文件夹。
@@ -62,7 +63,7 @@
 要求 Node.js ≥ 24（构建脚本用标准库；发行包会内置 Node.js `v26.13.1`）。
 
 ```powershell
-npm run build      # 下载/校验固定 Node.js，生成 dist/ButterCoding-v1.1.3-win-x64.zip
+npm run build      # 下载/校验固定 Node.js，生成 dist/ButterCoding-v1.2.0-win-x64.zip
 npm run verify     # 复核文件清单、禁词、SHA256SUMS 与压缩包哈希
 ```
 

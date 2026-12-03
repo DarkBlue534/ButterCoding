@@ -1,5 +1,33 @@
 # 更新日志
 
+## v1.2.0（2026-12-03）
+
+完整合并 12 月 3 日程序员改动：新增数据迁移中心，并保留 1.1.3 的版本登记修复与 7-Zip ZS。
+
+### 数据迁移中心
+- 迁移概览：库根/作品/版本分布、重复数、操作历史摘要。
+- 库间转移：先复制校验，再单独清理源目录；任务状态持久化，支持回滚已复制批次。
+- 库信息随盘走：库根保存 `catalog_id`，可在新盘/新设备恢复库信息。
+- 库合并：读取另一个 `library.db` / catalog，按 portableId、RJ、路径、标题等分档预览；执行前备份，支持撤销。
+- 设备同步：每设备写自己的 `.sync/<deviceId>/manifest.json`，按字段毫秒时间戳合并；只同步资料字段，不复制游戏文件。
+- 操作历史：迁移、转移、合并、改名等操作统一查询。
+- 新增 P7 表/触发器：`work_field_time`、`transfer_log`、`transfer_job`、`merge_log`、`sync_conflict`；旧库启动时幂等补列/补表。
+
+### 启动入口
+- 版本详情「启动方式设置」内新增启动入口扫描/登记区块。
+- 「启动检查 → 设为启动」改用 `POST /api/release-launch/rescan`，可修复已有空入口版本。
+- `/api/launch-check` 支持 `releaseId` 过滤。
+
+### 版本登记完整性
+- 直接导入使用 `scanSingleCandidate(..., { size: true })`，并拒绝没有启动文件的目录，避免 `exe_rel=NULL`、无启动入口的残缺登记。
+
+### 7-Zip ZS
+- 内置 7-Zip 替换为 7-Zip ZS 26.05 / v1.5.7-R1，支持 LZ4/LZ5/Zstd/Lizard/Brotli/Fast LZMA2。
+- CLI 布局仍为 `tools/7z/7z.exe` + `7z.dll` + `License.txt`。
+
+### 版本
+- 版本号、PACKAGE-MANIFEST、SHA256SUMS 与发行说明统一为 **1.2.0**。
+
 ## v1.1.3（2026-12-03）
 
 ### 版本登记完整性

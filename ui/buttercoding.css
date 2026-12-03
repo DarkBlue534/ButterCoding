@@ -425,3 +425,124 @@ mark { background: #ffd37c; color: var(--bc-accent-text); border-radius: 3px; }
 .center-recent-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0; }
 .center-recent-filter .field { margin: 0; }
 .center-recent-filter #center-recent-note { margin: 0; }
+/* 数据迁移中心：一个入口内的只读概览与子页标签。 */
+.migration-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+.migration-tabs .button[aria-selected="true"] {
+  border-color: var(--accent, #637cff);
+  color: var(--accent, #637cff);
+  background: color-mix(in srgb, var(--accent, #637cff) 10%, transparent);
+}
+.migration-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+.migration-stat {
+  border: 1px solid var(--line, rgba(128, 128, 128, .2));
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.migration-stat span { color: var(--muted, #777); font-size: .82rem; }
+.migration-stat strong { font-size: 1.15rem; }
+@media (max-width: 640px) {
+  .migration-tabs { gap: 6px; }
+  .migration-tabs .button { flex: 1 1 calc(50% - 6px); }
+}
+
+/* 库分布 / 版本位置：只读表格中的库根标记。 */
+.migration-coverage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 12px 0;
+}
+.migration-coverage-controls .field { min-width: 180px; }
+.coverage-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+.coverage-location .path { overflow-wrap: anywhere; }
+.details-version-locations h3 { margin: 12px 0 6px; font-size: .95rem; }
+.library-root-cell { min-width: 92px; }
+.library-root-cell .badge { margin-right: 4px; }
+
+/* 库间转移预览与清理面板 */
+.transfer-preview {
+  border: 1px solid var(--line, rgba(128, 128, 128, .2));
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 12px 0;
+}
+.transfer-preview h3 { margin: 0 0 8px; font-size: 1rem; }
+.transfer-preview .flatten-rows { max-height: 260px; overflow: auto; }
+.transfer-preview .path { overflow-wrap: anywhere; }
+
+/* 库信息保存/恢复与检测横幅 */
+.catalog-detect-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.catalog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 12px 0;
+}
+.catalog-controls .field { min-width: 220px; }
+#catalog-preview { margin-top: 12px; }
+#catalog-conflicts-wrap h3 { font-size: .95rem; margin: 12px 0 6px; }
+
+/* 库合并工作台 */
+.merge-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 12px 0;
+}
+.merge-controls .field { min-width: 320px; flex: 1 1 320px; }
+.merge-summary { margin: 8px 0; color: var(--muted, #667085); }
+.merge-field { font-size: .85rem; margin: 2px 0; }
+.merge-field.conflict { color: var(--danger, #b42318); }
+
+/* 设备同步 */
+.sync-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 12px 0;
+}
+.sync-controls .field { min-width: 220px; }
+.checkbox-field { display: flex; align-items: center; gap: 6px; font-size: .9rem; }
+.sync-conflict { border-bottom: 1px solid var(--line, rgba(128,128,128,.2)); padding: 8px 0; }
+.sync-conflict p { margin: 4px 0; overflow-wrap: anywhere; }
+
+/* 启动方式设置：内嵌启动入口扫描/登记 */
+.launch-method-entry {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line, rgba(128,128,128,.22));
+  border-radius: 10px;
+  background: rgba(128,128,128,.04);
+}
+.launch-method-entry #launch-method-entry-state { margin: 0 0 8px; }
+.launch-method-entry #launch-method-entry-panel { margin-top: 8px; }
+.launch-method-entry #launch-method-entry-feedback { margin-bottom: 0; }

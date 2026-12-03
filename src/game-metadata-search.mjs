@@ -1,4 +1,4 @@
-﻿// Interactive discovery only. A confirmed storefront record is not proof of the installed edition.
+// Interactive discovery only. A confirmed storefront record is not proof of the installed edition.
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { extractProgramTitles, groupProgramTitles, isStructuredGameTitle } from './program-title.mjs';
@@ -407,10 +407,10 @@ const issue = (error) => {
   return 'UPSTREAM_ERROR';
 };
 
-export function createGameMetadataSearch({ fetchImpl = fetch, vndb = createVndbSource({ fetchImpl, timeoutMs: 8000 }),
-  brave = createBraveSearchSource({ fetchImpl, timeoutMs: 6000 }), steam = createSteamMetadataSource({ fetchImpl, timeoutMs: 6000 }),
-  makeDlsite = (signal, locale, interactive) => createDlsiteJsonSource({ timeoutMs: 8000, locale, fetchImpl, signal, includeVj: true, interactive }),
-  bangumi, bangumiLookup, timeLimitMs = 25000 } = {}) {
+export function createGameMetadataSearch({ fetchImpl = fetch, vndb = createVndbSource({ fetchImpl, timeoutMs: 3500 }),
+  brave = createBraveSearchSource({ fetchImpl, timeoutMs: 4200 }), steam = createSteamMetadataSource({ fetchImpl, timeoutMs: 4200 }),
+  makeDlsite = (signal, locale, interactive) => createDlsiteJsonSource({ timeoutMs: 3500, locale, fetchImpl, signal, includeVj: true, interactive }),
+  bangumi, bangumiLookup, timeLimitMs = 15000 } = {}) {
   const requestBangumi = createPublicJsonRequester(fetchImpl, 3500);
   const searchBangumi = bangumi ?? ((term, signal) => bangumiSearch(term, { request: requestBangumi, signal }));
   const detailBangumi = bangumiLookup ?? (!bangumi && ((id, signal) => bangumiDetail(id, { request: requestBangumi, signal })));

@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, win32 } from 'node:path';
+import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { t2s } from './t2s.mjs';
 import { isLegacyJapaneseDescription } from './dlsite-localized.mjs';
@@ -44,12 +44,44 @@ export function transaction(db, action) {
   try { const result = action(); db.exec('COMMIT'); return result; }
   catch (error) { db.exec('ROLLBACK'); throw error; }
 }
+
+function hasColumn(db, table, column) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().some((entry) => entry.name === column);
+}
+
+function portableSchemaPending(db) {
+  return !hasColumn(db, 'work', 'portable_id')
+    || !hasColumn(db, 'work', 'merged_into_id')
+    || !hasColumn(db, 'release', 'portable_id')
+    || !hasColumn(db, 'library_root', 'catalog_id')
+    || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transfer_log'").get();
+}
+
+// P0 data-migration columns/tables are added to old databases. Keep a
+// consistent snapshot beside the database before the first such upgrade.
+function backupBeforePortableMigration(db, dbPath) {
+  const source = resolve(dbPath);
+  const dir = join(dirname(source), 'backups');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
+  mkdirSync(dir, { recursive: true });
+  const stem = basename(source).replace(/\.db$/i, '');
+  let target = join(dir, `${stem}.pre-data-migration-${stamp}.db`);
+  let index = 2;
+  while (lstatSync(target, { throwIfNoEntry: false })) target = join(dir, `${stem}.pre-data-migration-${stamp}-${index++}.db`);
+  try { db.prepare('VACUUM INTO ?').run(target); }
+  catch (error) {
+    throw new Error(`数据迁移前备份失败，已拒绝升级数据库：${error?.message || error}`);
+  }
+  return target;
+}
+
 export function openLibrary(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 4000');
     const preexisting = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'ts_option' AND type = 'table'").get());
+    if (preexisting && portableSchemaPending(db)) backupBeforePortableMigration(db, path);
     db.exec(readFileSync(schema, 'utf8'));
     // 旧库增量列：收藏/评分/手动顺序（只加空列，不改变已有数据）。
     const workColumns = new Set(db.prepare('PRAGMA table_info(work)').all().map((column) => column.name));
@@ -68,6 +100,8 @@ export function openLibrary(path) {
     if (!workColumns.has('metadata_hidden_at')) db.exec('ALTER TABLE work ADD COLUMN metadata_hidden_at TEXT');
     if (!workColumns.has('metadata_postponed_at')) db.exec('ALTER TABLE work ADD COLUMN metadata_postponed_at TEXT');
     if (!workColumns.has('import_batch_id')) db.exec('ALTER TABLE work ADD COLUMN import_batch_id TEXT');
+    if (!workColumns.has('portable_id')) db.exec('ALTER TABLE work ADD COLUMN portable_id TEXT');
+    if (!workColumns.has('merged_into_id')) db.exec('ALTER TABLE work ADD COLUMN merged_into_id INTEGER');
     // 手工命名只覆盖对应界面，不改显示名、原名或旧版全局锁。
     if (!workColumns.has('manual_cover_name') || !workColumns.has('manual_detail_name')) transaction(db, () => {
       const columns = new Set(db.prepare('PRAGMA table_info(work)').all().map((column) => column.name));
@@ -88,6 +122,14 @@ export function openLibrary(path) {
     const releaseColumns = new Set(db.prepare('PRAGMA table_info(release)').all().map((column) => column.name));
     if (!releaseColumns.has('launch_args')) db.exec('ALTER TABLE release ADD COLUMN launch_args TEXT');
     if (!releaseColumns.has('launch_workdir_rel')) db.exec('ALTER TABLE release ADD COLUMN launch_workdir_rel TEXT');
+    if (!releaseColumns.has('portable_id')) db.exec('ALTER TABLE release ADD COLUMN portable_id TEXT');
+    const rootColumns = new Set(db.prepare('PRAGMA table_info(library_root)').all().map((column) => column.name));
+    if (!rootColumns.has('catalog_id')) db.exec('ALTER TABLE library_root ADD COLUMN catalog_id TEXT');
+    // Unique indexes are created after the old-DB columns above, so schema.sql
+    // can still be executed against a pre-P0 database without failing early.
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_work_portable ON work(portable_id) WHERE portable_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS ix_work_merged_into ON work(merged_into_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_release_portable ON release(portable_id) WHERE portable_id IS NOT NULL;`);
     if (!preexisting) transaction(db, () => {
       db.exec(`INSERT OR IGNORE INTO ts_option (label, sort, visible, is_builtin, color) VALUES
         ('生肉',10,1,1,'#c92a2a'),('AI汉化',20,1,1,'#1971c2'),('汉化',30,1,1,'#2b8a3e');`);

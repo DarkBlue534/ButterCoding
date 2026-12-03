@@ -73,7 +73,7 @@ function versionDiffers(target, release) {
 export function createDuplicateIndex(db) {
   const roots = new Map(db.prepare('SELECT id,path FROM library_root').all().map(({ id, path }) => [id, path]));
   const rows = db.prepare(`SELECT w.id AS workId,w.display_name AS displayName,w.title_jp AS titleJp,
-      w.title_cn_raw AS titleCn,w.rj_code AS rj,r.id AS releaseId,r.library_root_id AS rootId,
+      w.title_cn_raw AS titleCn,w.alias,w.rj_code AS rj,r.id AS releaseId,r.library_root_id AS rootId,
       r.rel_path AS relPath,r.exe_rel AS exe,r.engine,r.size_bytes AS sizeBytes,
       CASE WHEN EXISTS (SELECT 1 FROM release_trash t WHERE t.release_id=r.id AND t.restored_at IS NULL)
         THEN 'trashed' ELSE r.status END AS status
@@ -84,7 +84,7 @@ export function createDuplicateIndex(db) {
     row.relKey = relativeKey(row.relPath);
     row.physical = physicalPaths(row.root, row.relPath);
     row.rjKey = rjKey(row.rj);
-    if (!titlesByWork.has(row.workId)) titlesByWork.set(row.workId, titleEvidence([row.displayName, row.titleJp, row.titleCn]));
+    if (!titlesByWork.has(row.workId)) titlesByWork.set(row.workId, titleEvidence([row.displayName, row.titleJp, row.titleCn, row.alias]));
   }
   return (target) => {
     const titles = titleEvidence([target.name, ...(Array.isArray(target.titles) ? target.titles : [])]);
@@ -167,7 +167,7 @@ export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOL
   })();
   const ignoredKeys = new Set(ignoredRows.map((row) => row.groupKey));
   const works = db.prepare(`SELECT w.id,w.display_name AS displayName,w.title_jp AS titleJp,w.title_cn_raw AS titleCn,
-      w.rj_code AS rj,w.circle,w.cover_path AS coverPath,w.created_at AS createdAt,
+      w.alias,w.rj_code AS rj,w.circle,w.cover_path AS coverPath,w.created_at AS createdAt,
       (SELECT count(*) FROM release r WHERE r.work_id=w.id AND NOT EXISTS (SELECT 1 FROM release_trash t
         WHERE t.release_id=r.id AND t.restored_at IS NULL)) AS releaseCount
     FROM work w
@@ -198,8 +198,14 @@ export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOL
     byPath.get(path).push(release);
   }
   const groups = new Map();
+  const rjGroups = new Map();
   for (const work of works) {
-    for (const value of [work.displayName, work.titleJp, work.titleCn]) {
+    const rj = rjKey(work.rj);
+    if (rj) {
+      if (!rjGroups.has(rj)) rjGroups.set(rj, new Set());
+      rjGroups.get(rj).add(work.id);
+    }
+    for (const value of [work.displayName, work.titleJp, work.titleCn, work.alias]) {
       const key = normalizeTitle(value);
       if (!key || key.length < 3) continue;
       if (!groups.has(key)) groups.set(key, new Set());
@@ -209,6 +215,14 @@ export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOL
   const duplicates = [];
   const hiddenTitleGroups = [];
   const used = new Set();
+  // RJ is the strongest grouping key; it may group works whose titles differ.
+  for (const [rj, ids] of rjGroups) {
+    if (ids.size < 2) continue;
+    const workIds = [...ids].sort((a, b) => a - b);
+    if (workIds.some((id) => used.has(id))) continue;
+    workIds.forEach((id) => used.add(id));
+    duplicates.push({ key: `rj:${rj}`, reason: 'same-rj', score: 1, workIds });
+  }
   for (const [key, ids] of groups) {
     if (ids.size < 2) continue;
     const workIds = [...ids].sort((a, b) => a - b);
@@ -221,14 +235,30 @@ export function detectDuplicates(db, { similarityThreshold = SIMILARITY_THRESHOL
     duplicates.push(group);
   }
   const remaining = works.filter((work) => !used.has(work.id));
-  for (let i = 0; i < remaining.length; i++) {
-    for (let j = i + 1; j < remaining.length; j++) {
-      const a = remaining[i];
-      const b = remaining[j];
-      if (a.circle && b.circle && a.circle !== b.circle) continue;
-      const score = similarity(a.displayName, b.displayName);
-      if (score < similarityThreshold) continue;
-      duplicates.push({ key: `${a.id}-${b.id}`, reason: 'similar-title', score: Number(score.toFixed(3)), workIds: [a.id, b.id] });
+  // Small libraries keep the exhaustive comparison; larger libraries compare
+  // only inside normalized-title prefix buckets so a 10k-work library does not
+  // become an O(n²) scan.
+  const addSimilar = (a, b) => {
+    if (a.circle && b.circle && a.circle !== b.circle) return;
+    const score = similarity(a.displayName, b.displayName);
+    if (score < similarityThreshold) return;
+    duplicates.push({ key: `${a.id}-${b.id}`, reason: 'similar-title', score: Number(score.toFixed(3)), workIds: [a.id, b.id] });
+  };
+  if (remaining.length <= 500) {
+    for (let i = 0; i < remaining.length; i++) {
+      for (let j = i + 1; j < remaining.length; j++) addSimilar(remaining[i], remaining[j]);
+    }
+  } else {
+    const buckets = new Map();
+    for (const work of remaining) {
+      const key = normalizeTitle(work.displayName).slice(0, 2) || '#';
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(work);
+    }
+    for (const bucket of buckets.values()) {
+      for (let i = 0; i < bucket.length; i++) {
+        for (let j = i + 1; j < bucket.length; j++) addSimilar(bucket[i], bucket[j]);
+      }
     }
   }
   for (const [key, matching] of byPath) {
