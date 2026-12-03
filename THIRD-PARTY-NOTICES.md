@@ -9,7 +9,8 @@
 | Node.js v26.13.1（Windows x64） | 运行本地服务 | MIT 及其附带的第三方许可（见原始 LICENSE） | 发行包 `runtime\node.exe`、`runtime\LICENSE`（由构建脚本下载并校验） |
 | OpenCC 简繁转换数据 | 中文字段转换 | Apache License 2.0 | `data\TSCharacters.txt`、`data\TSPhrases.txt`、`data\OpenCC-LICENSE.txt` |
 | pinyin-data | 拼音首字母搜索 | MIT | `data\pinyin-initials.json`、`data\pinyin-data-LICENSE.txt` |
-| 7-Zip | 解压全CG存档压缩包 | GNU LGPL + unRAR restriction（见 `tools\7z\License.txt`） | 发行包 `tools\7z\7z.exe`、`tools\7z\7z.dll` |
+| 7-Zip Zstandard Edition（7-Zip ZS）26.05 / v1.5.7-R1，基于 7-Zip 26.05（mcmilk 改版） | 解压全 CG 存档压缩包，额外支持 LZ4、LZ5、Zstd、Lizard、Brotli、Fast LZMA2 等 | GNU LGPL + unRAR restriction；随包附加 codec 的 BSD/MIT 等许可见 `tools\7z\License.txt` 与上游项目 | 发行包 `tools\7z\7z.exe`、`tools\7z\7z.dll` |
+| Zstandard / LZ4 / LZ5 / Lizard / Brotli / Fast LZMA2 codec | 7-Zip ZS 的附加压缩算法 | 各自上游开源许可证（BSD/MIT 等），见 <https://github.com/mcmilk/7-Zip-zstd> | 随 `7z.dll` 链接分发 |
 
 Node.js 的完整许可见构建产物中的 `runtime\LICENSE`。这些数据只在本地读取，不会上传。
 

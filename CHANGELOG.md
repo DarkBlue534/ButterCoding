@@ -1,5 +1,14 @@
 # 更新日志
 
+## v1.1.3（2026-12-03）
+
+### 7-Zip ZS
+- 内置 7-Zip 从官方 7-Zip 26.05 替换为 [mcmilk 7-Zip ZS 26.05 / v1.5.7-R1](https://github.com/mcmilk/7-Zip-zstd/releases/tag/v26.05-v1.5.7-R1)，CLI 文件布局仍为 `tools/7z/7z.exe` + `7z.dll` + `License.txt`。
+- 额外支持 LZ4、LZ5、Zstd、Lizard、Brotli、Fast LZMA2 等压缩算法，用于解压普通 7-Zip 不支持的存档包。
+- 许可仍为 GNU LGPL + unRAR restriction；附加 codec 的许可见 THIRD-PARTY-NOTICES。
+- 版本号、PACKAGE-MANIFEST、SHA256SUMS 与发行说明统一为 **1.1.3**。
+
+
 ## v1.1.2（2026-12-02）
 
 修复新设备未安装 7-Zip 时“应用存档”只显示 Node 栈尾的问题。

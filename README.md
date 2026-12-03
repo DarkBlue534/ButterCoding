@@ -5,7 +5,7 @@
 > **重要（v1.1.0 缺陷）**：v1.1.0 在 Windows 系统代理开启时，联网查找与全 CG 存档检索可能超时；Steam 0 结果还可能被误报为 `INVALID_RESPONSE`。请升级到 **v1.1.2 或更新版本**，不要继续使用 v1.1.0。
 
 - **只在本机运行**：服务只监听 `127.0.0.1`，不提供账号、云同步或遥测。
-- **免安装发行包**：Windows x64 ZIP，内置固定版本 Node.js 与 7-Zip 解压组件，解压双击即可用。
+- **免安装发行包**：Windows x64 ZIP，内置固定版本 Node.js 与 7-Zip ZS 解压组件（支持 LZ4/Zstd 等），解压双击即可用。
 - **可选联网**：资料检索可随时关闭；关闭后不发送任何查询。
 
 ![首页（合成演示库）](docs/screenshots/demo-home.png)
@@ -25,7 +25,7 @@
 
 ## 下载与运行
 
-到 [Releases](../../releases) 下载 `ButterCoding-v1.1.2-win-x64.zip` 和对应 `.sha256`：
+到 [Releases](../../releases) 下载 `ButterCoding-v1.1.3-win-x64.zip` 和对应 `.sha256`：
 
 1. 核对 SHA-256（可选）。
 2. 把 ZIP **完整解压**到普通文件夹。
@@ -61,7 +61,7 @@
 要求 Node.js ≥ 24（构建脚本用标准库；发行包会内置 Node.js `v26.13.1`）。
 
 ```powershell
-npm run build      # 下载/校验固定 Node.js，生成 dist/ButterCoding-v1.1.2-win-x64.zip
+npm run build      # 下载/校验固定 Node.js，生成 dist/ButterCoding-v1.1.3-win-x64.zip
 npm run verify     # 复核文件清单、禁词、SHA256SUMS 与压缩包哈希
 ```
 
